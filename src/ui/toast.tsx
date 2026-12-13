@@ -1,0 +1,73 @@
+import { useEffect, useSyncExternalStore } from 'react'
+import { CircleCheck, CircleAlert, Info, X } from 'lucide-react'
+
+export interface Toast {
+  id: number
+  text: string
+  tone: 'ok' | 'error' | 'info'
+  action?: { label: string; run: () => void }
+  ms: number
+}
+
+let toasts: Toast[] = []
+let seq = 0
+const subs = new Set<() => void>()
+const emit = () => {
+  for (const f of subs) f()
+}
+
+export function toast(text: string, o: { tone?: Toast['tone']; action?: Toast['action']; ms?: number } = {}) {
+  const t: Toast = { id: ++seq, text, tone: o.tone ?? 'ok', action: o.action, ms: o.ms ?? (o.action ? 6500 : 3200) }
+  toasts = [...toasts.slice(-2), t]
+  emit()
+}
+function dismiss(id: number) {
+  toasts = toasts.filter((t) => t.id !== id)
+  emit()
+}
+
+function Item({ t }: { t: Toast }) {
+  useEffect(() => {
+    const h = window.setTimeout(() => dismiss(t.id), t.ms)
+    return () => window.clearTimeout(h)
+  }, [t.id, t.ms])
+  const I = t.tone === 'error' ? CircleAlert : t.tone === 'info' ? Info : CircleCheck
+  return (
+    <div className="anim-rise pointer-events-auto flex items-center gap-3 rounded-full bg-pill py-2 pl-4 pr-2 text-on-pill shadow-none" role={t.tone === 'error' ? 'alert' : 'status'}>
+      <I size={18} aria-hidden="true" className={t.tone === 'error' ? 'text-[#e23b4a]' : ''} />
+      <span className="text-sm font-medium">{t.text}</span>
+      {t.action ? (
+        <button
+          type="button"
+          className="ml-1 rounded-full px-3 py-1.5 text-sm font-semibold underline-offset-2 hover:underline"
+          onClick={() => {
+            t.action?.run()
+            dismiss(t.id)
+          }}
+        >
+          {t.action.label}
+        </button>
+      ) : null}
+      <button type="button" className="grid h-8 w-8 place-items-center rounded-full opacity-70 hover:opacity-100" onClick={() => dismiss(t.id)} aria-label="Cerrar aviso">
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
+export function Toaster() {
+  const list = useSyncExternalStore(
+    (f) => {
+      subs.add(f)
+      return () => subs.delete(f)
+    },
+    () => toasts,
+  )
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(84px+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 px-4 lg:bottom-6" aria-live="polite">
+      {list.map((t) => (
+        <Item key={t.id} t={t} />
+      ))}
+    </div>
+  )
+}

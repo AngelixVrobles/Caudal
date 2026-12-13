@@ -1,0 +1,70 @@
+import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { X } from 'lucide-react'
+
+interface Props {
+  open: boolean
+  onClose: () => void
+  title: string
+  subtitle?: string
+  children: ReactNode
+  footer?: ReactNode
+  wide?: boolean
+  headerExtra?: ReactNode
+}
+
+/** A modal sheet: native <dialog> (focus trap, Esc), bottom sheet on phones, panel on desktop. */
+export function Sheet({ open, onClose, title, subtitle, children, footer, wide, headerExtra }: Props) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const id = useId()
+  useEffect(() => {
+    const d = ref.current
+    if (!d) return
+    if (open && !d.open) {
+      try {
+        d.showModal()
+      } catch {
+        d.setAttribute('open', '')
+      }
+    } else if (!open && d.open) d.close()
+  }, [open])
+  useEffect(() => {
+    const d = ref.current
+    return () => {
+      if (d?.open) d.close()
+    }
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      className={`sheet ${wide ? 'sheet-wide' : ''}`}
+      aria-labelledby={`${id}-t`}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      {open && (
+        <>
+          <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-line sm:hidden" aria-hidden="true" />
+          <header className="flex items-start gap-3 px-5 pt-3 pb-4 sm:px-6 sm:pt-6">
+            <div className="flex-1">
+              <h2 id={`${id}-t`} className="text-[22px] leading-tight">
+                {title}
+              </h2>
+              {subtitle ? <p className="mt-1 text-sm text-mute">{subtitle}</p> : null}
+            </div>
+            {headerExtra}
+            <button type="button" className="icon-btn -mr-2 -mt-1" onClick={onClose} aria-label="Cerrar">
+              <X size={20} aria-hidden="true" />
+            </button>
+          </header>
+          <div className="sheet-body flex-1">{children}</div>
+          {footer ? <footer className="border-t border-divider px-5 py-3 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))]">{footer}</footer> : null}
+        </>
+      )}
+    </dialog>
+  )
+}

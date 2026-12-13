@@ -1,0 +1,611 @@
+import { useSyncExternalStore } from 'react'
+import { use, errCode, type DB, type UserCap } from '../app/platform'
+import { monthKey } from '../lib/dates'
+import type { Account, AppData, Budget, Category, Goal, ListDoc, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
+import { LIST_DOCS } from './types'
+
+// ---------------------------------------------------------------------------
+// Storage layout (per viewer, private): data/users/<uid>/<doc>
+//   settings            the Settings object (top-level keys, update-merged)
+//   accounts | categories | budgets | goals | recurring | rules
+//                       { items: { <id>: item | null } }  (null = deleted)
+//   tx-YYYY-MM          { items: { <id>: [compact tx array] | null } }
+// Writes are partial patches sent with update() (merge), one at a time per
+// document, created with set() only when the document does not exist yet.
+// ---------------------------------------------------------------------------
+
+type Json = Record<string, unknown>
+const isPlain = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** Apply a patch: nested objects merge, null deletes, everything else replaces. */
+function applyPatch(base: Json, patch: Json): Json {
+  const out: Json = { ...base }
+  for (const k of Object.keys(patch)) {
+    const v = patch[k]
+    if (v === null) delete out[k]
+    else if (isPlain(v)) out[k] = applyPatch(isPlain(base[k]) ? (base[k] as Json) : {}, v)
+    else out[k] = v
+  }
+  return out
+}
+
+/** Combine two pending patches; the later one wins, nulls are kept. */
+function mergePatch(a: Json, b: Json): Json {
+  const out: Json = { ...a }
+  for (const k of Object.keys(b)) {
+    const v = b[k]
+    if (isPlain(v) && isPlain(out[k])) out[k] = mergePatch(out[k] as Json, v)
+    else out[k] = v
+  }
+  return out
+}
+
+/** next, plus null for every key the previous version had and next lacks (recursively). */
+function withRemovals(prev: unknown, next: unknown): unknown {
+  if (!isPlain(next)) return next
+  const out: Json = {}
+  for (const k of Object.keys(next)) {
+    const v = next[k]
+    if (v === undefined) continue
+    out[k] = isPlain(prev) ? withRemovals(prev[k], v) : withRemovals(undefined, v)
+  }
+  if (isPlain(prev)) for (const k of Object.keys(prev)) if (!(k in out) && prev[k] !== null) out[k] = null
+  return out
+}
+
+function stripNulls(v: Json): Json {
+  return applyPatch({}, v)
+}
+
+const clean = <T extends object>(o: T): T => {
+  const out = {} as T
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null) (out as Json)[k] = v
+  return out
+}
+
+// --- Transactions are stored as compact arrays ----------------------------
+const TYPE_CODE: Record<TxType, string> = { expense: 'e', income: 'i', transfer: 't', adjust: 'a' }
+const CODE_TYPE: Record<string, TxType> = { e: 'expense', i: 'income', t: 'transfer', a: 'adjust' }
+
+export function encodeTx(t: Tx): unknown[] {
+  return [
+    t.date,
+    t.amount,
+    TYPE_CODE[t.type],
+    t.accountId,
+    t.toAccountId ?? null,
+    t.toAmount ?? null,
+    t.categoryId ?? null,
+    t.payee,
+    t.note ?? null,
+    t.tags?.length ? t.tags : null,
+    t.splits?.length ? t.splits.map((s) => [s.categoryId, s.amount, s.note ?? null]) : null,
+    t.recurringId ?? null,
+    t.source,
+    t.createdAt,
+  ]
+}
+
+export function decodeTx(id: string, a: unknown): Tx | null {
+  if (!Array.isArray(a) || typeof a[0] !== 'string' || typeof a[1] !== 'number') return null
+  const splits = Array.isArray(a[10])
+    ? (a[10] as unknown[])
+        .filter(Array.isArray)
+        .map((s) => clean<Split>({ categoryId: String((s as unknown[])[0]), amount: Number((s as unknown[])[1]) || 0, note: ((s as unknown[])[2] as string) ?? undefined }))
+    : undefined
+  return clean<Tx>({
+    id,
+    date: a[0],
+    amount: a[1],
+    type: CODE_TYPE[String(a[2])] ?? 'expense',
+    accountId: String(a[3] ?? ''),
+    toAccountId: (a[4] as string) ?? undefined,
+    toAmount: typeof a[5] === 'number' ? a[5] : undefined,
+    categoryId: (a[6] as string) ?? undefined,
+    payee: String(a[7] ?? ''),
+    note: (a[8] as string) ?? undefined,
+    tags: Array.isArray(a[9]) ? (a[9] as unknown[]).map(String) : undefined,
+    splits,
+    recurringId: (a[11] as string) ?? undefined,
+    source: (a[12] as Tx['source']) ?? 'manual',
+    createdAt: typeof a[13] === 'number' ? a[13] : 0,
+  })
+}
+
+export const txDocId = (date: string) => `tx-${monthKey(date)}`
+
+// --- Store -----------------------------------------------------------------
+
+export type SyncMode = 'starting' | 'db' | 'local'
+export interface SyncStatus {
+  mode: SyncMode
+  /** Data on screen is good enough to show (confirmed, or a cached copy with settings). */
+  ready: boolean
+  /** The store has answered at least once. */
+  confirmed: boolean
+  slow: boolean
+  error: string | null
+  pending: number
+  readOnly: boolean
+}
+
+const EMPTY: AppData = { settings: null, accounts: [], categories: [], budgets: {}, goals: [], recurring: [], rules: [], txs: [] }
+const LS_PREFIX = 'caudal:v1:'
+
+function lsGet(key: string): string | null {
+  try {
+    return localStorage.getItem(LS_PREFIX + key)
+  } catch {
+    return null
+  }
+}
+function lsSet(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(LS_PREFIX + key)
+    else localStorage.setItem(LS_PREFIX + key, value)
+  } catch {
+    /* storage full or blocked: the db stays the source of truth */
+  }
+}
+
+export type WriteErrorHandler = (code: string) => void
+
+class Store {
+  private listeners = new Set<() => void>()
+  private server = new Map<string, Json>()
+  private queue = new Map<string, Json>()
+  private sending = new Map<string, Json>()
+  private sent = new Map<string, Json>()
+  private retries = new Map<string, number>()
+  private effective = new Map<string, Json>()
+  private decoded = new WeakMap<Json, unknown>()
+  private db: DB | null = null
+  private uid: string | null = null
+  private unsub: (() => void) | null = null
+  private slowTimer = 0
+  private persistTimer = 0
+  private started = false
+  onWriteError: WriteErrorHandler | null = null
+
+  data: AppData = EMPTY
+  status: SyncStatus = { mode: 'starting', ready: false, confirmed: false, slow: false, error: null, pending: 0, readOnly: false }
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn)
+    return () => {
+      this.listeners.delete(fn)
+    }
+  }
+  getData = () => this.data
+  getStatus = () => this.status
+
+  private emit() {
+    for (const l of this.listeners) l()
+  }
+  private setStatus(p: Partial<SyncStatus>) {
+    this.status = { ...this.status, ...p }
+  }
+
+  get userId() {
+    return this.uid
+  }
+
+  async start() {
+    if (this.started) return
+    this.started = true
+    this.slowTimer = window.setTimeout(() => {
+      if (!this.status.confirmed) {
+        this.setStatus({ slow: true })
+        this.emit()
+      }
+    }, 10_000)
+    const [db, user] = await Promise.all([use<DB>('db'), use<UserCap>('user')])
+    let id: string | null = null
+    try {
+      id = user ? await user.id() : null
+    } catch {
+      id = null
+    }
+    if (db && id) {
+      this.db = db
+      this.uid = id
+      this.setStatus({ mode: 'db' })
+      this.loadCache()
+      this.listen()
+    } else {
+      window.clearTimeout(this.slowTimer)
+      this.setStatus({ mode: 'local', confirmed: true, ready: true, slow: false })
+      this.loadCache()
+    }
+    this.recompute()
+    this.emit()
+  }
+
+  private cacheKey() {
+    return this.status.mode === 'db' && this.uid ? `cache:${this.uid}` : 'local'
+  }
+
+  private loadCache() {
+    const raw = lsGet(this.cacheKey())
+    if (!raw) return
+    try {
+      const parsed = JSON.parse(raw) as { v: number; docs: Record<string, Json> }
+      if (parsed?.v === 1 && isPlain(parsed.docs)) {
+        this.server = new Map(Object.entries(parsed.docs).filter(([, v]) => isPlain(v)))
+        if (this.status.mode === 'db' && this.server.has('settings')) this.setStatus({ ready: true })
+      }
+    } catch {
+      /* ignore a damaged cache */
+    }
+  }
+
+  private schedulePersist() {
+    window.clearTimeout(this.persistTimer)
+    this.persistTimer = window.setTimeout(() => {
+      const docs = Object.fromEntries(this.effective)
+      lsSet(this.cacheKey(), JSON.stringify({ v: 1, docs }))
+    }, 400)
+  }
+
+  private listen() {
+    if (!this.db || !this.uid) return
+    const col = this.db.collection(`data/users/${this.uid}`)
+    this.unsub?.()
+    this.unsub = col.onSnapshot(
+      (snap) => {
+        const next = new Map<string, Json>()
+        for (const d of snap.docs) {
+          const v = d.data()
+          if (v && isPlain(v)) next.set(d.id, v)
+        }
+        this.server = next
+        this.sent.clear()
+        const confirmed = this.status.confirmed || !snap.metadata.fromCache
+        if (confirmed && !this.status.confirmed) window.clearTimeout(this.slowTimer)
+        this.setStatus({ confirmed, ready: confirmed || next.has('settings'), slow: confirmed ? false : this.status.slow })
+        this.recompute()
+        this.emit()
+        this.schedulePersist()
+        if (confirmed) for (const docId of this.queue.keys()) void this.flush(docId)
+      },
+      (e) => {
+        window.clearTimeout(this.slowTimer)
+        const code = e?.code ?? 'unavailable'
+        this.setStatus({ error: code, slow: false, readOnly: code === 'revoked' || code === 'not_granted' })
+        this.emit()
+        if (code === 'unavailable') window.setTimeout(() => this.listen(), 4000 + Math.random() * 3000)
+      },
+    )
+  }
+
+  // --- materialization ------------------------------------------------------
+
+  private recompute() {
+    const ids = new Set<string>([...this.server.keys(), ...this.sent.keys(), ...this.sending.keys(), ...this.queue.keys()])
+    const eff = new Map<string, Json>()
+    for (const id of ids) {
+      let doc = this.server.get(id) ?? {}
+      for (const layer of [this.sent, this.sending, this.queue]) {
+        const p = layer.get(id)
+        if (p) doc = applyPatch(doc, p)
+      }
+      eff.set(id, doc)
+    }
+    this.effective = eff
+
+    const settingsRaw = eff.get('settings')
+    const settings = settingsRaw && typeof settingsRaw.baseCurrency === 'string' ? (this.decodeOnce(settingsRaw, () => decodeSettings(settingsRaw)) as Settings) : null
+
+    const list = <T>(docId: ListDoc, dec: (id: string, v: unknown) => T | null): T[] => {
+      const d = eff.get(docId)
+      if (!d) return []
+      return this.decodeOnce(d, () => {
+        const items = isPlain(d.items) ? d.items : {}
+        const out: T[] = []
+        for (const [id, v] of Object.entries(items)) {
+          if (v === null || v === undefined) continue
+          const x = dec(id, v)
+          if (x) out.push(x)
+        }
+        return out
+      }) as T[]
+    }
+
+    const txs: Tx[] = []
+    for (const [id, d] of eff) {
+      if (!id.startsWith('tx-')) continue
+      const arr = this.decodeOnce(d, () => {
+        const items = isPlain(d.items) ? d.items : {}
+        const out: Tx[] = []
+        for (const [tid, v] of Object.entries(items)) {
+          if (v === null || v === undefined) continue
+          const t = decodeTx(tid, v)
+          if (t) out.push(t)
+        }
+        return out
+      }) as Tx[]
+      for (const t of arr) txs.push(t)
+    }
+    txs.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt))
+
+    const budgetsArr = list<Budget>('budgets', decodeBudget)
+    const budgets: Record<string, Budget> = {}
+    for (const b of budgetsArr) budgets[b.categoryId] = b
+
+    this.data = {
+      settings,
+      accounts: list<Account>('accounts', decodeObj<Account>).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
+      categories: list<Category>('categories', decodeObj<Category>).sort((a, b) => a.order - b.order),
+      budgets,
+      goals: list<Goal>('goals', decodeGoal).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
+      recurring: list<Recurring>('recurring', decodeRecurring).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)),
+      rules: list<Rule>('rules', decodeObj<Rule>),
+      txs,
+    }
+    const pending = this.queue.size + this.sending.size
+    if (pending !== this.status.pending) this.setStatus({ pending })
+  }
+
+  private decodeOnce<T>(doc: Json, fn: () => T): T {
+    const hit = this.decoded.get(doc)
+    if (hit !== undefined) return hit as T
+    const v = fn()
+    this.decoded.set(doc, v)
+    return v
+  }
+
+  // --- writes ---------------------------------------------------------------
+
+  private patch(docId: string, p: Json) {
+    if (this.status.readOnly) {
+      this.onWriteError?.('revoked')
+      return
+    }
+    if (this.status.mode === 'local' || this.status.mode === 'starting') {
+      this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
+    } else {
+      this.queue.set(docId, mergePatch(this.queue.get(docId) ?? {}, p))
+    }
+    this.recompute()
+    this.emit()
+    this.schedulePersist()
+    if (this.status.mode === 'db') void this.flush(docId)
+  }
+
+  private async flush(docId: string) {
+    if (this.status.mode !== 'db' || !this.db || !this.uid) return
+    // Never write before the store has answered once.
+    if (!this.status.confirmed) return
+    if (this.sending.has(docId)) return
+    const p = this.queue.get(docId)
+    if (!p) return
+    this.queue.delete(docId)
+    this.sending.set(docId, p)
+    const ref = this.db.doc(`data/users/${this.uid}/${docId}`)
+    let ok = false
+    let retryIn = 0
+    try {
+      try {
+        await ref.update(p)
+      } catch (e) {
+        if (errCode(e) !== 'invalid_argument') throw e
+        const snap = await ref.get()
+        if (snap.exists) throw e
+        await ref.set(stripNulls(p))
+      }
+      ok = true
+      this.retries.delete(docId)
+    } catch (e) {
+      const code = errCode(e)
+      const n = (this.retries.get(docId) ?? 0) + 1
+      this.retries.set(docId, n)
+      if ((code === 'unavailable' || code === 'resource_exhausted' || code === 'unknown') && n <= 4) {
+        this.queue.set(docId, mergePatch(p, this.queue.get(docId) ?? {}))
+        retryIn = 800 * 2 ** n + Math.random() * 800
+      } else {
+        if (code === 'revoked' || code === 'not_granted') this.setStatus({ readOnly: true })
+        this.setStatus({ error: code })
+        this.onWriteError?.(code)
+      }
+    } finally {
+      this.sending.delete(docId)
+      if (ok) this.sent.set(docId, mergePatch(this.sent.get(docId) ?? {}, p))
+      this.recompute()
+      this.emit()
+      if (retryIn) window.setTimeout(() => void this.flush(docId), retryIn)
+      else if (this.queue.has(docId)) void this.flush(docId)
+    }
+  }
+
+  private rawItem(docId: string, id: string): unknown {
+    const d = this.effective.get(docId)
+    return d && isPlain(d.items) ? (d.items as Json)[id] : undefined
+  }
+
+  // --- public actions -------------------------------------------------------
+
+  saveSettings(next: Settings) {
+    const prev = this.effective.get('settings') ?? {}
+    const full = withRemovals(prev, next) as Json
+    const diff: Json = {}
+    for (const k of Object.keys(full)) if (JSON.stringify(full[k]) !== JSON.stringify(prev[k])) diff[k] = full[k]
+    if (Object.keys(diff).length) this.patch('settings', diff)
+  }
+
+  upsert<K extends ListDoc>(kind: K, item: ItemOf<K>) {
+    const id = kind === 'budgets' ? (item as Budget).categoryId : (item as { id: string }).id
+    const prev = this.rawItem(kind, id)
+    this.patch(kind, { items: { [id]: withRemovals(prev, item) } })
+  }
+
+  remove(kind: ListDoc, id: string) {
+    this.patch(kind, { items: { [id]: null } })
+  }
+
+  saveTx(t: Tx, prev?: Tx) {
+    if (prev && txDocId(prev.date) !== txDocId(t.date)) this.patch(txDocId(prev.date), { items: { [prev.id]: null } })
+    this.patch(txDocId(t.date), { items: { [t.id]: encodeTx(t) } })
+  }
+
+  removeTx(t: Tx) {
+    this.patch(txDocId(t.date), { items: { [t.id]: null } })
+  }
+
+  /** Many changes at once, one patch per document (imports, demo data, undo). */
+  bulk(ops: { txs?: Tx[]; removeTxs?: Tx[]; lists?: { kind: ListDoc; item: unknown }[]; removes?: { kind: ListDoc; id: string }[]; settings?: Settings }) {
+    const patches = new Map<string, Json>()
+    const add = (docId: string, id: string, v: unknown) => {
+      const p = patches.get(docId) ?? { items: {} }
+      ;(p.items as Json)[id] = v
+      patches.set(docId, p)
+    }
+    for (const t of ops.removeTxs ?? []) add(txDocId(t.date), t.id, null)
+    for (const t of ops.txs ?? []) add(txDocId(t.date), t.id, encodeTx(t))
+    for (const r of ops.removes ?? []) add(r.kind, r.id, null)
+    for (const l of ops.lists ?? []) {
+      const id = l.kind === 'budgets' ? (l.item as Budget).categoryId : (l.item as { id: string }).id
+      add(l.kind, id, withRemovals(this.rawItem(l.kind, id), l.item))
+    }
+    if (ops.settings) {
+      const prev = this.effective.get('settings') ?? {}
+      patches.set('settings', withRemovals(prev, ops.settings) as Json)
+    }
+    for (const [docId, p] of patches) {
+      if (this.status.mode === 'db') this.queue.set(docId, mergePatch(this.queue.get(docId) ?? {}, p))
+      else this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
+    }
+    this.recompute()
+    this.emit()
+    this.schedulePersist()
+    if (this.status.mode === 'db') for (const docId of patches.keys()) void this.flush(docId)
+  }
+
+  /** Delete every document of this viewer (optionally keeping settings). */
+  async wipe(keep: string[] = []) {
+    const ids = [...this.effective.keys()].filter((id) => !keep.includes(id))
+    for (const id of ids) {
+      this.queue.delete(id)
+      this.sent.delete(id)
+    }
+    if (this.status.mode === 'db' && this.db && this.uid) {
+      // Mark as empty right away, then delete one document at a time.
+      for (const id of ids) this.server.delete(id)
+      this.recompute()
+      this.emit()
+      for (const id of ids) {
+        try {
+          await this.db.doc(`data/users/${this.uid}/${id}`).delete()
+        } catch (e) {
+          this.onWriteError?.(errCode(e))
+        }
+      }
+    } else {
+      for (const id of ids) this.server.delete(id)
+      this.recompute()
+      this.emit()
+    }
+    this.schedulePersist()
+  }
+
+  /** Everything, as plain JSON, for a backup file. */
+  exportAll(): Json {
+    return { app: 'caudal', v: 1, exportedAt: new Date().toISOString(), docs: Object.fromEntries(this.effective) }
+  }
+
+  /** Restore a backup by merging its items over the current data. */
+  importAll(raw: unknown): { ok: boolean; count: number } {
+    if (!isPlain(raw) || raw.app !== 'caudal' || !isPlain(raw.docs)) return { ok: false, count: 0 }
+    let count = 0
+    for (const [docId, doc] of Object.entries(raw.docs)) {
+      if (!isPlain(doc)) continue
+      if (!(docId === 'settings' || (LIST_DOCS as readonly string[]).includes(docId) || /^tx-\d{4}-\d{2}$/.test(docId))) continue
+      if (docId === 'settings') {
+        this.patch('settings', stripNulls(doc))
+        continue
+      }
+      if (!isPlain(doc.items)) continue
+      const items: Json = {}
+      for (const [id, v] of Object.entries(doc.items)) {
+        if (v === null) continue
+        if (!/^[\w.~:@+-]{1,120}$/.test(id)) continue
+        items[id] = v
+        count++
+      }
+      this.patch(docId, { items })
+    }
+    return { ok: true, count }
+  }
+}
+
+type ItemOf<K extends ListDoc> = K extends 'accounts'
+  ? Account
+  : K extends 'categories'
+    ? Category
+    : K extends 'budgets'
+      ? Budget
+      : K extends 'goals'
+        ? Goal
+        : K extends 'recurring'
+          ? Recurring
+          : Rule
+
+function decodeObj<T>(id: string, v: unknown): T | null {
+  if (!isPlain(v)) return null
+  return { ...stripNulls(v), id } as T
+}
+function decodeBudget(id: string, v: unknown): Budget | null {
+  if (!isPlain(v)) return null
+  const b = stripNulls(v)
+  return { categoryId: id, amount: Number(b.amount) || 0, overrides: isPlain(b.overrides) ? (b.overrides as Record<string, number>) : undefined, rollover: !!b.rollover }
+}
+function decodeGoal(id: string, v: unknown): Goal | null {
+  if (!isPlain(v)) return null
+  const g = stripNulls(v) as unknown as Goal
+  return { ...g, id, contributions: Array.isArray(g.contributions) ? g.contributions.filter(isPlain) : [] }
+}
+function decodeRecurring(id: string, v: unknown): Recurring | null {
+  if (!isPlain(v)) return null
+  const r = stripNulls(v) as unknown as Recurring
+  return { ...r, id, history: Array.isArray(r.history) ? r.history.filter(isPlain) : [], active: r.active !== false, remindDays: r.remindDays ?? 2 }
+}
+function decodeSettings(v: Json): Settings {
+  const s = stripNulls(v) as unknown as Settings
+  return {
+    ...s,
+    v: 1,
+    rates: isPlain(s.rates) ? s.rates : {},
+    split: Object.assign({ needs: 50, wants: 30, savings: 20 }, isPlain(s.split) ? s.split : {}),
+    startDay: Math.min(28, Math.max(1, Number(s.startDay) || 1)),
+    buffer: Number(s.buffer) || 0,
+    method: s.method ?? 'flex',
+    theme: s.theme ?? 'dark',
+    ai: s.ai !== false,
+  }
+}
+
+export const store = new Store()
+
+export function useData(): AppData {
+  return useSyncExternalStore(store.subscribe, store.getData)
+}
+export function useStatus(): SyncStatus {
+  return useSyncExternalStore(store.subscribe, store.getStatus)
+}
+export function useSettings(): Settings {
+  const d = useData()
+  return d.settings ?? FALLBACK_SETTINGS
+}
+const FALLBACK_SETTINGS: Settings = {
+  v: 1,
+  baseCurrency: 'MXN',
+  locale: 'es-MX',
+  rates: {},
+  method: 'flex',
+  startDay: 1,
+  theme: 'dark',
+  onboarded: false,
+  buffer: 0,
+  split: { needs: 50, wants: 30, savings: 20 },
+  ai: true,
+  createdAt: 0,
+}

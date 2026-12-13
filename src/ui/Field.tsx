@@ -1,0 +1,119 @@
+import { useId, useState, type ReactNode } from 'react'
+import { useSettings } from '../data/store'
+import { parseAmount, currencyDecimals } from '../lib/money'
+
+export function Field({ label, hint, error, children, htmlFor }: { label: string; hint?: ReactNode; error?: string; children: ReactNode; htmlFor?: string }) {
+  return (
+    <div className="block">
+      <label className="label" htmlFor={htmlFor}>
+        {label}
+      </label>
+      {children}
+      {error ? (
+        <p className="mt-1.5 text-[13px] font-medium text-neg" role="alert">
+          {error}
+        </p>
+      ) : hint ? (
+        <p className="hint mt-1.5">{hint}</p>
+      ) : null}
+    </div>
+  )
+}
+
+function centsToText(cents: number | null | undefined, currency: string, locale: string): string {
+  if (cents === null || cents === undefined || Number.isNaN(cents)) return ''
+  const dec = currencyDecimals(currency)
+  const v = cents / 100
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: dec, useGrouping: false }).format(v)
+}
+
+/** Amount entry: free typing, parsed on every change, currency shown as a prefix. */
+export function AmountInput({
+  id,
+  value,
+  onChange,
+  currency,
+  autoFocus,
+  large,
+  placeholder = '0',
+  ariaLabel,
+  ariaInvalid,
+}: {
+  id?: string
+  value: number | null
+  onChange: (cents: number | null) => void
+  currency?: string
+  autoFocus?: boolean
+  large?: boolean
+  placeholder?: string
+  ariaLabel?: string
+  ariaInvalid?: boolean
+}) {
+  const s = useSettings()
+  const cur = currency ?? s.baseCurrency
+  const [text, setText] = useState(() => centsToText(value, cur, s.locale))
+  const [last, setLast] = useState(value)
+  if (value !== last) {
+    setLast(value)
+    if (value !== parseAmount(text)) setText(centsToText(value, cur, s.locale))
+  }
+  return (
+    <div className={`input flex items-center gap-2 ${large ? 'min-h-[64px]' : ''}`}>
+      <span className={`text-mute font-semibold ${large ? 'text-xl' : 'text-sm'}`}>{cur}</span>
+      <input
+        id={id}
+        inputMode="decimal"
+        autoComplete="off"
+        autoFocus={autoFocus}
+        aria-label={ariaLabel}
+        aria-invalid={ariaInvalid || undefined}
+        className={`num w-full bg-transparent outline-none ${large ? 'display text-[34px]' : 'text-base'}`}
+        placeholder={placeholder}
+        value={text}
+        onChange={(e) => {
+          const t = e.target.value.replace(/[^\d.,\s-]/g, '')
+          setText(t)
+          const c = parseAmount(t)
+          setLast(c)
+          onChange(c)
+        }}
+      />
+    </div>
+  )
+}
+
+export function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (v: boolean) => void; label: string; description?: string }) {
+  const id = useId()
+  return (
+    <div className="flex items-center justify-between gap-4 py-2">
+      <div>
+        <div id={id} className="font-medium">
+          {label}
+        </div>
+        {description ? <div className="text-sm text-mute">{description}</div> : null}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={id}
+        onClick={() => onChange(!checked)}
+        className={`relative h-[30px] w-[50px] shrink-0 rounded-full transition-colors duration-200 ${checked ? 'bg-brand' : 'bg-raised'}`}
+      >
+        <span className={`absolute top-[3px] h-6 w-6 rounded-full bg-white transition-transform duration-200 ${checked ? 'translate-x-[23px]' : 'translate-x-[3px]'}`} />
+      </button>
+    </div>
+  )
+}
+
+export function Segmented<T extends string>({ value, onChange, options, label, className = '' }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string; className?: string }) {
+  return (
+    <div className={`seg ${className}`} role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
