@@ -608,8 +608,8 @@ export function useSettings(): Settings {
 }
 const FALLBACK_SETTINGS: Settings = {
   v: 1,
-  baseCurrency: 'MXN',
-  locale: 'es-MX',
+  baseCurrency: 'DOP',
+  locale: 'es-DO',
   rates: {},
   method: 'flex',
   startDay: 1,

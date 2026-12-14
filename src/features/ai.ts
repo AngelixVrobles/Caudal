@@ -131,7 +131,7 @@ function validCat(data: AppData, id: unknown, type: 'expense' | 'income', payee:
 export async function readReceipt(file: Blob, data: AppData, s: Settings, today: ISODate, signal: AbortSignal): Promise<Draft> {
   const sample = getSample()
   if (!sample) throw { code: 'not_granted' }
-  const prompt = `Eres un lector de tickets, facturas y comprobantes de pago. Mira la imagen y extrae la compra.
+  const prompt = `Eres un lector de facturas, recibos y comprobantes de pago. Mira la imagen y extrae la compra.
 Hoy es ${today}. Moneda habitual: ${s.baseCurrency}.
 Categorías disponibles (usa el id exacto): ${catList(data, 'expense')}.
 Responde solo JSON con esta forma:

@@ -11,11 +11,11 @@ import { useDesktop } from '../features/desktop'
 import { saveFile, savedMessage, txsCsv } from '../features/files'
 import { clearPin, lockNow, pinSupported, usePinOn } from '../features/pin'
 import { PinSetupSheet } from '../features/PinLock'
-import { REGIONS } from '../features/Onboarding'
 import { AmountInput, Segmented, Toggle } from '../ui/Field'
 import { PageHead, Tile } from '../ui/bits'
 import { Confirm, type ConfirmReq } from '../ui/Confirm'
 import { toast } from '../ui/toast'
+import { REGIONS } from '../data/defaults'
 import { CURRENCIES, fmtNumber } from '../lib/money'
 
 // --- layout pieces ------------------------------------------------------------------------------
@@ -343,7 +343,7 @@ function AiPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => voi
         checked={s.ai}
         onChange={(v) => save({ ai: v })}
         label="Funciones con Claude"
-        description="Leer tickets, pegar estados de cuenta, categorizar y el Asistente. Apagadas, Caudal no le envía nada a Claude."
+        description="Leer facturas, pegar estados de cuenta, categorizar y el Asistente. Apagadas, Caudal no le envía nada a Claude."
       />
       {s.ai && !aiAvailable() && ai.state === 'off' ? <p className="mt-2 text-[13px] text-mute">Esta vista no permite IA. Se activarán donde sí esté disponible.</p> : null}
     </Section>

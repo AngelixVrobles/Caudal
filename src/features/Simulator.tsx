@@ -18,7 +18,7 @@ export function SimulateSheet({ onClose }: { onClose: () => void }) {
   const [price, setPrice] = useState<number | null>(null)
   const [mode, setMode] = useState<PayMode>('cash')
   const [months, setMonths] = useState(6)
-  const [apr, setApr] = useState(String(card?.apr ?? 45))
+  const [apr, setApr] = useState(String(card?.apr ?? 60))
   const aprN = Math.max(0, Math.min(300, Number(apr.replace(',', '.')) || 0))
   const r = price && price > 0 ? simulate(ctx, sts, fc, worth, { price, mode, months, apr: aprN }) : null
   const tone = r?.verdict === 'yes' ? 'pos' : r?.verdict === 'tight' ? 'warn' : 'neg'
@@ -37,7 +37,7 @@ export function SimulateSheet({ onClose }: { onClose: () => void }) {
           onChange={setMode}
           options={[
             { value: 'cash', label: 'De contado' },
-            { value: 'msi', label: 'Meses sin intereses' },
+            { value: 'installments', label: 'Cuotas sin intereses' },
             { value: 'credit', label: 'A crédito' },
           ]}
         />

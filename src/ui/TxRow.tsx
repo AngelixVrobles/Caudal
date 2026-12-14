@@ -45,7 +45,7 @@ export function TxRow({ t, ctx, onOpen, showDate = false }: { t: Tx; ctx: Ctx; o
         <TxIcon icon={look.icon} color={look.color} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5 font-medium">
-            <span className="truncate">{look.title}</span>
+            <span className="line-clamp-2 wrap-break-word">{look.title}</span>
             {t.recurringId ? <Repeat size={13} className="shrink-0 text-faint" aria-label="Recurrente" /> : null}
           </span>
           <span className="block truncate text-[13px] text-mute">

@@ -34,7 +34,7 @@ function QuickActions() {
   const voice = useDictationAvailable()
   const acts = [
     { label: 'Agregar', Icon: Plus, run: () => openSheet({ kind: 'capture' }), primary: true },
-    ...(ai.state !== 'off' ? [{ label: 'Ticket', Icon: Camera, run: () => openSheet({ kind: 'capture', mode: 'photo' }), primary: false }] : []),
+    ...(ai.state !== 'off' ? [{ label: 'Factura', Icon: Camera, run: () => openSheet({ kind: 'capture', mode: 'photo' }), primary: false }] : []),
     ...(voice ? [{ label: 'Dictar', Icon: Mic, run: () => openSheet({ kind: 'capture', mode: 'voice' }), primary: false }] : []),
     { label: 'Transferir', Icon: ArrowLeftRight, run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), primary: false },
     { label: '¿Me alcanza?', Icon: Calculator, run: () => openSheet({ kind: 'simulate' }), primary: false },
@@ -206,7 +206,7 @@ function DueRow({ r }: { r: Recurring }) {
     <li className="flex flex-wrap items-center gap-3 py-2.5">
       <Tile icon={r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} />
       <div className="min-w-0 flex-1">
-        <div className="truncate font-medium">{r.name}</div>
+        <div className="line-clamp-2 wrap-break-word font-medium">{r.name}</div>
         <div className="text-[13px] text-mute">
           {r.nextDate < today ? 'Venció ' : ''}
           {fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · <Money cents={r.type === 'income' ? r.amount : -r.amount} sign={r.type === 'income'} className={r.type === 'income' ? 'text-pos' : ''} />
@@ -333,7 +333,7 @@ function WorthCard() {
   return (
     <section className="card @container" aria-labelledby="nw-t">
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 id="nw-t" className="eyebrow">
             Patrimonio neto
           </h2>
@@ -345,7 +345,7 @@ function WorthCard() {
           ) : null}
         </div>
         {series.length > 2 ? (
-          <div className="hidden shrink-0 @min-[280px]:block">
+          <div className="hidden shrink-0 @min-[340px]:block">
             <Sparkline values={series.map((p) => p.value)} width={110} height={44} />
           </div>
         ) : null}
@@ -412,7 +412,7 @@ function UpcomingCard() {
                   <button type="button" className="row-btn" onClick={() => openSheet({ kind: 'recurring', rec: u.r })}>
                     <Tile icon={u.r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={u.r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} size={36} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{u.r.name}</span>
+                      <span className="line-clamp-2 wrap-break-word font-medium">{u.r.name}</span>
                       <span className="block text-[13px] text-mute">{fmtRelDay(u.date, ctx.s.locale, today)}</span>
                     </span>
                     <Money cents={u.r.type === 'income' ? u.r.amount : -u.r.amount} sign={u.r.type === 'income'} className={`font-semibold ${u.r.type === 'income' ? 'text-pos' : ''}`} />
@@ -424,7 +424,7 @@ function UpcomingCard() {
         </>
       ) : (
         <div className="text-sm text-mute">
-          <p>Sin pagos programados. Agrega renta, servicios y suscripciones para que nada te sorprenda.</p>
+          <p>Sin pagos programados. Agrega alquiler, servicios y suscripciones para que nada te sorprenda.</p>
           <button type="button" className="btn btn-soft btn-sm mt-3" onClick={() => openSheet({ kind: 'recurring' })}>
             <Plus size={16} aria-hidden="true" /> Agregar pago fijo
           </button>
@@ -448,7 +448,7 @@ function RecentCard() {
           ))}
         </ul>
       ) : (
-        <Empty icon="Receipt" title="Aún no hay movimientos" body="Escribe «85 tacos ayer» y listo. También puedes importar un CSV de tu banco.">
+        <Empty icon="Receipt" title="Aún no hay movimientos" body="Escribe «350 colmado ayer» y listo. También puedes importar un CSV de tu banco.">
           <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'capture' })}>
             <Plus size={16} aria-hidden="true" /> Agregar
           </button>
@@ -483,8 +483,8 @@ export function Inicio() {
           </span>
         </div>
       </div>
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-5">
-        <div className="flex min-w-0 flex-col gap-4 lg:flex-[7] lg:gap-5">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:gap-5">
+        <div className="flex min-w-0 flex-col gap-4 xl:flex-[7] xl:gap-5">
           <Hero />
           <DueCard />
           {insights.length ? (
@@ -498,7 +498,7 @@ export function Inicio() {
           <ForecastCard />
           <BudgetCard />
         </div>
-        <div className="flex min-w-0 flex-col gap-4 lg:flex-[5] lg:gap-5">
+        <div className="flex min-w-0 flex-col gap-4 xl:flex-[5] xl:gap-5">
           <WorthCard />
           <UpcomingCard />
           <RecentCard />

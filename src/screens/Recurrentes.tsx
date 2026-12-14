@@ -7,7 +7,7 @@ import { Money, useMoney } from '../ui/Money'
 import { Empty, PageHead, SectionHead, Stat, Tile } from '../ui/bits'
 import { Segmented } from '../ui/Field'
 import { toast } from '../ui/toast'
-import { FREQ_LABEL } from '../data/defaults'
+import { FREQ_SHORT } from '../data/defaults'
 import { diffDays, fmtDay, fmtRelDay } from '../lib/dates'
 import { fmtPct } from '../lib/money'
 import { monthlyEquivalent, priceChanges, recurringFromDetected, type Detected } from '../engine/recurring'
@@ -26,7 +26,7 @@ function RecRow({ r }: { r: Recurring }) {
         <Tile icon={r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
-            <span className="truncate font-medium">{r.name}</span>
+            <span className="line-clamp-2 wrap-break-word font-medium">{r.name}</span>
             {raised ? (
               <span className="badge badge-warn shrink-0">
                 <TrendingUp size={11} aria-hidden="true" /> Subió
@@ -40,7 +40,7 @@ function RecRow({ r }: { r: Recurring }) {
             {!r.active ? <span className="badge shrink-0">Pausado</span> : null}
           </span>
           <span className="block truncate text-[13px] text-mute">
-            {r.active ? `${r.nextDate < today ? 'Venció' : 'Próximo'} ${fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · ${FREQ_LABEL[r.freq]}` : `${FREQ_LABEL[r.freq]} · sin cobros`}
+            {r.active ? `${r.nextDate < today ? 'Venció' : 'Próximo'} ${fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · ${FREQ_SHORT[r.freq]}` : `${FREQ_SHORT[r.freq]} · sin cobros`}
           </span>
         </span>
         <span className="text-right">
@@ -79,9 +79,9 @@ function DetectedCard({ items }: { items: Detected[] }) {
           <li key={d.key} className="flex flex-wrap items-center gap-3 py-3">
             <Tile icon={d.type === 'income' ? 'Banknote' : (ctx.cat.get(d.categoryId ?? '')?.icon ?? 'Repeat')} color={d.type === 'income' ? 'teal' : (ctx.cat.get(d.categoryId ?? '')?.color ?? 'gray')} />
             <div className="min-w-[200px] flex-1">
-              <div className="truncate font-medium">{d.name}</div>
+              <div className="line-clamp-2 wrap-break-word font-medium">{d.name}</div>
               <div className="text-[13px] text-mute">
-                {d.type === 'income' ? '+' : ''}{money(d.amount, { currency: ctx.acc.get(d.accountId)?.currency })} · {FREQ_LABEL[d.freq].toLowerCase()} · {d.count} veces · último {fmtDay(d.last, ctx.s.locale)}
+                {d.type === 'income' ? '+' : ''}{money(d.amount, { currency: ctx.acc.get(d.accountId)?.currency })} · {FREQ_SHORT[d.freq].toLowerCase()} · {d.count} veces · último {fmtDay(d.last, ctx.s.locale)}
               </div>
             </div>
             <div className="flex gap-1.5 max-sm:w-full max-sm:pl-[52px]">
@@ -205,7 +205,7 @@ export function Recurrentes() {
               ))}
             </ul>
           ) : (
-            <Empty icon="Repeat" title="Nada aquí todavía" body="Agrega renta, luz, internet, streaming o tu sueldo. Te avisamos antes de cada cobro y si suben de precio.">
+            <Empty icon="Repeat" title="Nada aquí todavía" body="Agrega alquiler, luz, internet, streaming o tu sueldo. Te avisamos antes de cada cobro y si suben de precio.">
               <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'recurring', draft: tab === 'income' ? { type: 'income' } : tab === 'subs' ? { subscription: true } : undefined })}>
                 <Plus size={16} aria-hidden="true" /> Agregar
               </button>

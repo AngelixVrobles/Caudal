@@ -33,7 +33,7 @@ interface CapDraft {
   items?: { name: string; amount: number }[]
 }
 
-const EXAMPLES = ['85 tacos ayer', '+15000 nómina', '1200 súper con tarjeta', '500 de débito a ahorro', '200 gasolina y 60 café']
+const EXAMPLES = ['350 colmado ayer', '+45000 nómina', '3500 súper con tarjeta', '5000 de débito a ahorro', '2000 gasolina y 150 café']
 
 function fromParsed(p: Parsed, i: number): CapDraft {
   return { key: `p${i}`, date: p.date, amount: p.amount, type: p.type, payee: p.payee, categoryId: p.categoryId, accountId: p.accountId, toAccountId: p.toAccountId, tags: p.tags, include: true, dup: false }
@@ -201,7 +201,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
       open
       onClose={onClose}
       title="Agregar"
-      subtitle={mode === 'photo' ? 'Toma una foto del ticket y la IA llena todo.' : mode === 'paste' ? 'Pega notificaciones, SMS o tu estado de cuenta.' : 'Escribe como hablas. Caudal entiende montos, fechas y cuentas.'}
+      subtitle={mode === 'photo' ? 'Tómale una foto a la factura y la IA llena todo.' : mode === 'paste' ? 'Pega notificaciones, SMS o tu estado de cuenta.' : 'Escribe como hablas. Caudal entiende montos, fechas y cuentas.'}
       footer={
         <div className="flex items-center gap-3">
           <span className="text-sm text-mute" aria-live="polite">
@@ -253,7 +253,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
                 ref={inputRef}
                 id={`${fid}-q`}
                 className="min-w-0 flex-1 bg-transparent text-[17px] outline-none"
-                placeholder="Ej. 85 tacos ayer con efectivo…"
+                placeholder="Ej. 350 colmado ayer con efectivo…"
                 value={text}
                 autoFocus={mode === 'text'}
                 autoComplete="off"
@@ -315,9 +315,9 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
         {mode === 'photo' ? (
           <div className="flex flex-col gap-3">
             <label className={`flex min-h-[140px] cursor-pointer flex-col items-center justify-center gap-2 rounded-[20px] border border-dashed border-line p-4 text-center transition-colors hover:bg-raised ${busy ? 'pointer-events-none opacity-60' : ''}`}>
-              {photo ? <img src={photo} alt="Foto del ticket" className="max-h-[220px] rounded-[12px] object-contain" /> : <Camera size={30} className="text-mute" aria-hidden="true" />}
-              <span className="font-semibold">{photo ? 'Usar otra foto' : 'Tomar o elegir foto del ticket'}</span>
-              <span className="text-[13px] text-mute">Ticket, factura o comprobante de transferencia</span>
+              {photo ? <img src={photo} alt="Foto de la factura" className="max-h-[220px] rounded-[12px] object-contain" /> : <Camera size={30} className="text-mute" aria-hidden="true" />}
+              <span className="font-semibold">{photo ? 'Usar otra foto' : 'Tomar o elegir foto de la factura'}</span>
+              <span className="text-[13px] text-mute">Factura, recibo o comprobante de transferencia</span>
               <input
                 type="file"
                 accept="image/*"
@@ -341,7 +341,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
             <textarea
               id={`${fid}-paste`}
               className="input min-h-[140px] py-3 text-[15px]"
-              placeholder={'Ej.\nCompra aprobada por $1,250.00 en LIVERPOOL con tu tarjeta *4321 el 10/12\nRetiro en cajero $2,000.00 11/12'}
+              placeholder={'Ej.\nCompra aprobada por RD$1,250.00 en LA SIRENA con tu tarjeta *4321 el 10/12\nRetiro en cajero RD$2,000.00 11/12'}
               value={paste}
               onChange={(e) => setPaste(e.target.value)}
               maxLength={20000}
@@ -372,7 +372,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
         {busy ? (
           <div className="flex items-center gap-3 rounded-[12px] bg-raised p-3 text-sm" role="status">
             <Loader2 size={18} className="animate-spin" aria-hidden="true" />
-            <span className="flex-1">{mode === 'photo' ? 'Leyendo el ticket…' : 'Leyendo tus movimientos…'}</span>
+            <span className="flex-1">{mode === 'photo' ? 'Leyendo la factura…' : 'Leyendo tus movimientos…'}</span>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => abort.current?.abort()}>
               Cancelar
             </button>
@@ -525,7 +525,7 @@ function DraftCard({
       ) : null}
       {d.items?.length ? (
         <details className="mt-2 text-sm sm:pl-[48px]">
-          <summary className="cursor-pointer text-mute">Artículos del ticket ({d.items.length})</summary>
+          <summary className="cursor-pointer text-mute">Artículos de la factura ({d.items.length})</summary>
           <ul className="mt-1.5">
             {d.items.map((it, i) => (
               <li key={i} className="flex justify-between gap-3 py-0.5">

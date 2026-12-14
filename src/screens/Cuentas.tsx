@@ -23,11 +23,9 @@ function AccountRow({ a }: { a: Account }) {
         <button type="button" className="row-btn flex-1" onClick={() => openSheet({ kind: 'account', account: a })}>
           <Tile icon={a.icon} color={a.color} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{a.name}</span>
+            <span className="line-clamp-2 wrap-break-word font-medium">{a.name}</span>
             <span className="block truncate text-[13px] text-mute">
-              {accountTypeInfo(a.type).label}
-              {foreign ? ` · ${a.currency}` : ''}
-              {a.dueDay ? ` · paga el día ${a.dueDay}` : ''}
+              {[a.dueDay ? `Paga el día ${a.dueDay}` : '', accountTypeInfo(a.type).label, foreign ? a.currency : ''].filter(Boolean).join(' · ')}
             </span>
           </span>
           <span className="text-right">
@@ -109,11 +107,11 @@ export function Cuentas() {
       {live.length ? (
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.4fr]">
-            <section className="card" aria-labelledby="nw-h">
+            <section className="card @container" aria-labelledby="nw-h">
               <h2 id="nw-h" className="eyebrow">
                 Patrimonio neto
               </h2>
-              <BigMoney cents={worth.net} className="mt-2 block text-[44px] sm:text-[52px]" decimals={false} />
+              <BigMoney cents={worth.net} className="mt-2 block text-[length:clamp(30px,14cqi,52px)]" decimals={false} />
               {first && series.length > 1 ? (
                 <p className="mt-1 text-sm text-mute">
                   <Money cents={change} sign tone={change >= 0 ? 'pos' : 'neg'} className="font-semibold" /> desde {fmtMonth(first.date, loc, true).toLowerCase()}
@@ -149,7 +147,7 @@ export function Cuentas() {
               </section>
             )}
           </div>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <div className="flex flex-col gap-4">
               {group('Para el día a día', daily, 'g-daily')}
               {group('Ahorro e inversión', saving, 'g-save')}

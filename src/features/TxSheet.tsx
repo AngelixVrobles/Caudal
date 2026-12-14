@@ -69,7 +69,8 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   const [payee, setPayee] = useState(src.payee ?? '')
   const [categoryId, setCategoryId] = useState<string | undefined>(src.categoryId)
   const [catTouched, setCatTouched] = useState(!!tx?.categoryId || !!draft?.categoryId)
-  const [accountId, setAccountId] = useState<string | undefined>(src.accountId ?? defaultAccount(data, today))
+  const [accountId, setAccountId] = useState<string | undefined>(src.accountId ?? defaultAccount(data, today, src.type === 'income' || src.type === 'transfer' ? src.type : 'expense'))
+  const [accTouched, setAccTouched] = useState(!!src.accountId)
   const [toAccountId, setToAccountId] = useState<string | undefined>(src.toAccountId)
   const [toAmount, setToAmount] = useState<number | null>(src.toAmount ?? null)
   const [date, setDate] = useState<ISODate>(src.date ?? today)
@@ -125,10 +126,16 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   }
   const changeKind = (k: Kind) => {
     setKind(k)
+    // A new movement follows the type: income goes to where income usually lands, not to a card.
+    if (!accTouched) setAccountId(defaultAccount(data, today, k))
     if (k !== 'transfer' && !catTouched) {
       const g = payee.trim() ? guessCategory(data, payee, k) : {}
       setCategoryId(g.id ?? (k === 'income' ? 'otros_ingresos' : undefined))
     }
+  }
+  const pickAcc = (id: string | undefined) => {
+    setAccountId(id)
+    setAccTouched(true)
   }
   const pickCat = (id: string | undefined) => {
     setCategoryId(id)
@@ -273,7 +280,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
         {kind === 'transfer' && !isAdjust ? (
           <>
             <Field label="Desde" htmlFor={`${fid}-from`} error={err('account')}>
-              <AccountSelect id={`${fid}-from`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" />
+              <AccountSelect id={`${fid}-from`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" />
             </Field>
             <Field label="Hacia" htmlFor={`${fid}-to`} error={err('to')}>
               <AccountSelect id={`${fid}-to`} value={toAccountId} onChange={setToAccountId} accounts={data.accounts} exclude={accountId} noneLabel="Elige una cuenta" />
@@ -299,7 +306,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
                 onChange={(e) => changePayee(e.target.value)}
                 list={`${fid}-payees`}
                 autoComplete="off"
-                placeholder={kind === 'income' ? 'Ej. Nómina, cliente, venta' : 'Ej. Oxxo, Uber, renta'}
+                placeholder={kind === 'income' ? 'Ej. Nómina, cliente, venta' : 'Ej. Colmado, Uber, alquiler'}
                 maxLength={80}
               />
               <datalist id={`${fid}-payees`}>
@@ -325,12 +332,12 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
               </div>
             ) : null}
             <Field label="Cuenta" htmlFor={`${fid}-acc`} error={err('account')}>
-              <AccountSelect id={`${fid}-acc`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" />
+              <AccountSelect id={`${fid}-acc`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" />
             </Field>
           </>
         ) : (
           <Field label="Cuenta" htmlFor={`${fid}-acc`} error={err('account')}>
-            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" />
+            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" />
           </Field>
         )}
 
@@ -366,7 +373,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
                 <Field label="Nota" htmlFor={`${fid}-note`}>
                   <textarea id={`${fid}-note`} className="input min-h-[72px] py-3" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
                 </Field>
-                <Field label="Etiquetas" htmlFor={`${fid}-tags`} hint="Sepáralas con espacios. Ej. viaje-cdmx trabajo">
+                <Field label="Etiquetas" htmlFor={`${fid}-tags`} hint="Sepáralas con espacios. Ej. viaje-samana trabajo">
                   <input id={`${fid}-tags`} className="input" value={tags} onChange={(e) => setTags(e.target.value)} autoComplete="off" />
                 </Field>
                 {kind !== 'transfer' ? (

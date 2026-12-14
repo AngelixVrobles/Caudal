@@ -38,7 +38,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const nq = norm(q)
   const items: Item[] = []
 
-  // 1. Natural-language quick add: "85 tacos ayer".
+  // 1. Natural-language quick add: "350 colmado ayer".
   const parsed = /\d/.test(q) ? parseMany(q, data, today).filter((p) => p.amount && p.accountId) : []
   if (parsed.length && data.accounts.length) {
     const label =
@@ -80,14 +80,14 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const mode = resolveMode(s.theme)
   const actions: Item[] = [
     { id: 'a-new', group: 'Acciones', label: 'Agregar movimiento', hint: 'N', icon: ic(Plus), run: () => openSheet({ kind: 'capture' }), keywords: 'nuevo gasto ingreso capturar' },
-    { id: 'a-photo', group: 'Acciones', label: 'Escanear ticket', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura' },
+    { id: 'a-photo', group: 'Acciones', label: 'Escanear factura', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura ticket' },
     { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => openSheet({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },
     { id: 'a-transfer', group: 'Acciones', label: 'Transferencia entre cuentas', icon: ic(ArrowLeftRight), run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), keywords: 'mover pasar dinero' },
-    { id: 'a-sim', group: 'Acciones', label: '¿Me alcanza?', hint: 'Simular una compra', icon: ic(Calculator), run: () => openSheet({ kind: 'simulate' }), keywords: 'simular comprar meses sin intereses credito' },
+    { id: 'a-sim', group: 'Acciones', label: '¿Me alcanza?', hint: 'Simular una compra', icon: ic(Calculator), run: () => openSheet({ kind: 'simulate' }), keywords: 'simular comprar cuotas sin intereses credito' },
     { id: 'a-csv', group: 'Acciones', label: 'Importar CSV del banco', icon: ic(FileSpreadsheet), run: () => openSheet({ kind: 'csv' }), keywords: 'excel archivo' },
     { id: 'a-goal', group: 'Acciones', label: 'Nueva meta de ahorro', icon: ic(Target), run: () => openSheet({ kind: 'goal' }), keywords: 'ahorrar objetivo' },
     { id: 'a-acc', group: 'Acciones', label: 'Nueva cuenta', icon: ic(Landmark), run: () => openSheet({ kind: 'account' }), keywords: 'banco tarjeta efectivo' },
-    { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => openSheet({ kind: 'recurring' }), keywords: 'recurrente netflix renta' },
+    { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => openSheet({ kind: 'recurring' }), keywords: 'recurrente netflix alquiler renta' },
     { id: 'a-priv', group: 'Acciones', label: privacy ? 'Mostrar montos' : 'Ocultar montos', hint: 'P', icon: privacy ? ic(Eye) : ic(EyeOff), run: () => (togglePrivacy(), onClose()), keywords: 'privacidad modo privado' },
     {
       id: 'a-theme',
@@ -130,7 +130,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
 
   const heads = items.map((it, i) => (i === 0 || items[i - 1].group !== it.group ? it.group : ''))
   return (
-    <Sheet open onClose={onClose} title="Buscar o agregar" subtitle="Escribe «85 tacos ayer» para guardar al instante.">
+    <Sheet open onClose={onClose} title="Buscar o agregar" subtitle="Escribe «350 colmado ayer» para guardar al instante.">
       <div className="input mb-3 flex items-center gap-2">
         <Search size={18} className="shrink-0 text-faint" aria-hidden="true" />
         <input

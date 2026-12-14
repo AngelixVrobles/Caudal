@@ -1,4 +1,4 @@
-// Turns a line like "45 café starbucks ayer con visa #trabajo" into a transaction draft.
+// Turns a line like "350 colmado ayer con visa #casa" into a transaction draft.
 import type { AppData, Account } from '../data/types'
 import { MERCHANTS, KEYWORDS } from '../data/defaults'
 import { parseAmount } from '../lib/money'
@@ -32,12 +32,15 @@ const MONTHS: Record<string, number> = {
   noviembre: 10, nov: 10, diciembre: 11, dic: 11,
 }
 const INCOME_WORDS = new Set(['cobre', 'recibi', 'ingreso', 'ingresaron', 'depositaron', 'pagaron', 'gane', 'vendi', 'me'])
-const STRONG_INCOME = new Set(['cobre', 'recibi', 'ingreso', 'ingresaron', 'depositaron', 'gane', 'vendi', 'nomina', 'sueldo', 'salario', 'quincena', 'aguinaldo'])
+/** Pay words: they make a line income and also name its category, so they stay in the text. */
+const SALARY_WORDS = new Set(['nomina', 'sueldo', 'salario', 'quincena', 'regalia', 'bonificacion', 'aguinaldo'])
+const STRONG_INCOME = new Set(['cobre', 'recibi', 'ingreso', 'ingresaron', 'depositaron', 'gane', 'vendi', ...SALARY_WORDS])
 const TRANSFER_WORDS = new Set(['transferi', 'transferencia', 'transfiere', 'pase', 'movi', 'traspaso', 'traspase', 'mande'])
 const EXPENSE_WORDS = new Set(['gaste', 'pague', 'compre', 'cargo', 'gasto', 'pago', 'compra'])
 const STOP = new Set([
   'en', 'de', 'del', 'con', 'por', 'para', 'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'al', 'mi', 'mis', 'y', 'a',
-  'que', 'me', 'se', 'lo', 'le', 'su', 'sus', 'pesos', 'peso', 'dolares', 'dolar', 'euros', 'euro', 'soles', 'mxn', 'usd', 'eur',
+  'que', 'me', 'se', 'lo', 'le', 'su', 'sus', 'pesos', 'peso', 'dolares', 'dolar', 'euros', 'euro', 'soles', 'dop', 'rd', 'rd$', 'us$', '$',
+  'usd', 'eur', 'mxn',
   'hoy', 'ayer', 'fue', 'fueron', 'este', 'esta', 'pasado', 'pasada', 'como', 'desde', 'hacia',
 ])
 const GENERIC_ACCOUNT_WORDS = new Set(['cuenta', 'tarjeta', 'de', 'del', 'credito', 'debito', 'mi', 'la', 'el', 'ahorro', 'banco'])
@@ -151,7 +154,7 @@ function findAmounts(toks: Tok[]): AmountHit[] {
   for (let i = 0; i < toks.length; i++) {
     const k = toks[i]
     if (k.used) continue
-    const m = /^(\+|-)?(\$|us\$|€|£|s\/)?(\d[\d.,]*)(k|mil)?(\$|€)?$/.exec(k.n)
+    const m = /^(\+|-)?(\$|rd\$|us\$|€|£|s\/)?(\d[\d.,]*)(k|mil)?(\$|€)?$/.exec(k.n)
     if (!m) continue
     let cents = parseAmount(m[3])
     if (cents === null) continue
@@ -162,9 +165,15 @@ function findAmounts(toks: Tok[]): AmountHit[] {
       marked = true
       if (!m[4] && next) next.used = true
     }
-    if (next && /^(pesos?|dolares?|euros?|soles?|mxn|usd|eur|bs|lps)$/.test(next.n)) {
+    if (next && /^(pesos?|dolares?|euros?|soles?|dop|rd\$?|us\$|usd|eur|mxn|bs|lps)$/.test(next.n)) {
       marked = true
       next.used = true
+    }
+    // "RD$ 500": the symbol on its own, just before the number
+    const prev = toks[i - 1]
+    if (prev && !prev.used && /^(\$|rd\$?|us\$|€)$/.test(prev.n)) {
+      marked = true
+      prev.used = true
     }
     hits.push({ idx: i, cents, marked })
   }
@@ -246,18 +255,31 @@ export function guessCategory(
   return {}
 }
 
-export function defaultAccount(data: AppData, today: ISODate): string | undefined {
+/**
+ * The account a new movement most likely belongs to: the one used most for that kind of movement in the
+ * last weeks. Income never lands on a card or a loan by default.
+ */
+export function defaultAccount(data: AppData, today: ISODate, type: 'expense' | 'income' | 'transfer' = 'expense'): string | undefined {
   const live = data.accounts.filter((a) => !a.archived)
-  const since = addDays(today, -45)
+  const owes = (id: string) => {
+    const a = live.find((x) => x.id === id)
+    return !a || a.type === 'credit' || a.type === 'loan'
+  }
+  const since = addDays(today, type === 'expense' ? -45 : -100)
   const count = new Map<string, number>()
   for (const t of data.txs) {
     if (t.date < since) break
-    if (t.type === 'expense') count.set(t.accountId, (count.get(t.accountId) ?? 0) + 1)
+    if (t.type === type) count.set(t.accountId, (count.get(t.accountId) ?? 0) + 1)
   }
   let best: string | undefined
   let bestN = 0
-  for (const [id, n] of count) if (n > bestN && live.some((a) => a.id === id)) ((best = id), (bestN = n))
-  return best ?? live.find((a) => a.liquid)?.id ?? live[0]?.id
+  for (const [id, n] of count) {
+    if (type !== 'expense' && owes(id)) continue
+    if (n > bestN && live.some((a) => a.id === id)) ((best = id), (bestN = n))
+  }
+  if (best) return best
+  if (type !== 'expense') return live.find((a) => a.liquid && !owes(a.id))?.id ?? live.find((a) => !owes(a.id))?.id ?? live[0]?.id
+  return live.find((a) => a.liquid)?.id ?? live[0]?.id
 }
 
 // --- main -------------------------------------------------------------------------
@@ -290,7 +312,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
         type = 'income'
         typeFromWord = true
       }
-      if (!['nomina', 'sueldo', 'salario', 'quincena', 'aguinaldo'].includes(k.n)) k.used = true
+      if (!SALARY_WORDS.has(k.n)) k.used = true
     } else if (EXPENSE_WORDS.has(k.n)) {
       k.used = true
     }
@@ -320,7 +342,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     if (type === 'transfer' && accs[0].role === 'to') toAccountId = accs[0].id
     else accountId = accs[0].id
   }
-  if (type === 'transfer' && !accountId) accountId = defaultAccount(data, today)
+  if (type === 'transfer' && !accountId) accountId = defaultAccount(data, today, 'transfer')
   if (type === 'transfer' && accountId === toAccountId) toAccountId = undefined
 
   const rest = toks.filter((k) => !k.used)
@@ -340,7 +362,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     categorySource = g.source
     if (g.rename) payee = g.rename
     if (!categoryId && type === 'income' && data.categories.some((c) => c.id === 'otros_ingresos')) {
-      categoryId = words.some((w) => ['nomina', 'sueldo', 'salario', 'quincena'].includes(w)) && data.categories.some((c) => c.id === 'salario') ? 'salario' : 'otros_ingresos'
+      categoryId = words.some((w) => SALARY_WORDS.has(w)) && data.categories.some((c) => c.id === 'salario') ? 'salario' : 'otros_ingresos'
       categorySource = 'type'
     }
   }
@@ -358,7 +380,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     payee,
     categoryId,
     categorySource,
-    accountId: accountId ?? inherit?.accountId ?? defaultAccount(data, today),
+    accountId: accountId ?? (inherit?.type === type ? inherit?.accountId : undefined) ?? defaultAccount(data, today, type),
     toAccountId,
     tags: tags.length ? tags : (inherit?.tags ?? []),
   }
@@ -369,7 +391,8 @@ export function parseMany(raw: string, data: AppData, today: ISODate): Parsed[] 
   const text = raw.trim()
   if (!text) return []
   const whole = parseOne(text, data, today)
-  const parts = text.split(/\s+y\s+|\s*[,;\n]\s*|\s+e\s+(?=\d)/i).filter((p) => p.trim())
+  // A comma between digits is a thousands separator (2,350), not a new item.
+  const parts = text.split(/\s+y\s+|\s*[;\n]\s*|\s*(?<!\d),\s*|\s*,(?!\d)\s*|\s+e\s+(?=\d)/i).filter((p) => p.trim())
   const withNumbers = parts.filter((p) => /\d/.test(p))
   if (parts.length >= 2 && withNumbers.length === parts.length) {
     const items = parts.map((p) => parseOne(p, data, today, whole))

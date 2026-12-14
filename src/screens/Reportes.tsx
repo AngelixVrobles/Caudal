@@ -189,7 +189,7 @@ export function Reportes() {
                   <li key={p}>
                     <button type="button" className="row-btn py-2.5" onClick={() => showTxs({ q: p })}>
                       <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-raised text-[12px] font-semibold text-mute">{i + 1}</span>
-                      <span className="min-w-0 flex-1 truncate font-medium">{p}</span>
+                      <span className="min-w-0 flex-1 line-clamp-2 wrap-break-word font-medium">{p}</span>
                       <Money cents={v} className="font-semibold" decimals="never" />
                     </button>
                   </li>
