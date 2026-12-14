@@ -51,23 +51,34 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     ...extra,
   })
   const accounts: Account[] = [
-    acc('demo-nomina', 'Cuenta nómina', 'checking', m(18_500), 'blue', 'Landmark', true),
+    acc('demo-nomina', 'Cuenta nómina', 'checking', m(26_000), 'blue', 'Landmark', true),
     acc('demo-efectivo', 'Efectivo', 'cash', m(1_200), 'green', 'Banknote', true),
     acc('demo-ahorro', 'Ahorro', 'savings', m(32_000), 'teal', 'PiggyBank', false),
-    acc('demo-tdc', 'Tarjeta de crédito', 'credit', -m(6_800), 'orange', 'CreditCard', false, { creditLimit: m(45_000), apr: 42, minPayment: m(1_200), dueDay: 5 }),
+    acc('demo-tdc', 'Tarjeta de crédito', 'credit', -m(6_800), 'orange', 'CreditCard', false, { creditLimit: m(45_000), apr: 42, minPayment: m(1_200), dueDay: 18 }),
     acc('demo-inversion', 'Inversión', 'investment', m(25_000), 'sky', 'TrendingUp', false),
   ].map((a, i) => ({ ...a, order: i }))
 
   const txs: Tx[] = []
   let n = 0
+  // Running balances, so the example stays believable: the card is paid in full and
+  // the checking account never dips below zero.
+  const bal = new Map(accounts.map((a) => [a.id, a.opening]))
+  const move = (id: string, v: number) => bal.set(id, (bal.get(id) ?? 0) + v)
   const add = (date: ISODate, amount: number, type: Tx['type'], accountId: string, payee: string, categoryId?: string, extra: Partial<Tx> = {}) => {
     if (date > today) return
     n++
     txs.push({ id: `demo-${n}`, date, amount, type, accountId, payee, categoryId, source: 'demo', createdAt: n, ...extra })
+    if (type === 'income') move(accountId, amount)
+    else if (type === 'expense') move(accountId, -amount)
+    else if (type === 'transfer' && extra.toAccountId) {
+      move(accountId, -amount)
+      move(extra.toAccountId, amount)
+    }
   }
 
-  // Recurring items, posted from start to today.
+  // Recurring items, posted from start to today in date order with everything else.
   const recur: Recurring[] = []
+  const scheduled: { date: ISODate; run: () => void }[] = []
   const rec = (id: string, name: string, type: Recurring['type'], amount: number, accountId: string, categoryId: string, freq: Recurring['freq'], first: ISODate, subscription: boolean, opts: { leaveDue?: boolean; history?: { date: ISODate; amount: number }[]; trialEnds?: ISODate } = {}) => {
     const hist = opts.history ?? []
     const priceAt = (d: ISODate) => [...hist].reverse().find((h) => h.date <= d)?.amount ?? amount
@@ -75,7 +86,7 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     for (let d = first; d <= today; d = nextAfter(d, freq)) dates.push(d)
     let nextDate = dates.length ? nextAfter(dates[dates.length - 1], freq) : first
     if (opts.leaveDue && dates.length) nextDate = dates.pop() as ISODate
-    for (const d of dates) add(d, priceAt(d), type, accountId, name, categoryId, { recurringId: id })
+    for (const d of dates) scheduled.push({ date: d, run: () => add(d, priceAt(d), type, accountId, name, categoryId, { recurringId: id }) })
     recur.push({
       id,
       name,
@@ -98,7 +109,7 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     return toISO(new Date(d.getFullYear(), d.getMonth(), day, 12))
   }
   const firstSemi = monthDay(15)
-  rec('demo-r-salario', 'Nómina', 'income', m(14_500), 'demo-nomina', 'salario', 'semimonthly', firstSemi, false)
+  rec('demo-r-salario', 'Nómina', 'income', m(18_500), 'demo-nomina', 'salario', 'semimonthly', firstSemi, false)
   rec('demo-r-renta', 'Renta', 'expense', m(9_500), 'demo-nomina', 'vivienda', 'monthly', monthDay(1), false)
   rec('demo-r-internet', 'izzi', 'expense', m(549), 'demo-tdc', 'servicios', 'monthly', monthDay(8), false, { leaveDue: true })
   rec('demo-r-telcel', 'Telcel', 'expense', m(399), 'demo-tdc', 'servicios', 'monthly', monthDay(12), false)
@@ -132,35 +143,51 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
   })
 
   // A repeating charge that is not tracked yet, so detection has something to find.
-  for (let d = monthDay(22); d <= today; d = addMonths(d, 1)) add(d, m(159), 'expense', 'demo-tdc', 'Disney+', 'suscripciones')
+  for (let d = monthDay(22); d <= today; d = addMonths(d, 1)) {
+    const day = d
+    scheduled.push({ date: day, run: () => add(day, m(159), 'expense', 'demo-tdc', 'Disney+', 'suscripciones') })
+  }
+  scheduled.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+  let next = 0
 
   // Day-to-day spending.
   for (let d = start; d <= today; d = addDays(d, 1)) {
+    while (next < scheduled.length && scheduled[next].date <= d) scheduled[next++].run()
+    const free = () => (bal.get('demo-nomina') ?? 0) - m(2_000)
+    // Cash only pays when there is cash in the wallet.
+    const cashOr = (id: string, alt: string) => (id === 'demo-efectivo' && (bal.get('demo-efectivo') ?? 0) < m(250) ? alt : id)
     const dt = parseISO(d)
     const dow = dt.getDay()
     const isDec = d.slice(0, 7) === today.slice(0, 7)
+    if (d === today) {
+      add(d, m(72), 'expense', cashOr('demo-efectivo', 'demo-tdc'), 'Café de la esquina', 'cafe')
+      continue
+    }
     if (dow === 6) add(d, m(between(1_100, 1_900)), 'expense', pick(['demo-tdc', 'demo-nomina']), pick(['Walmart', 'Soriana', 'Chedraui', 'La Comer']), 'super')
-    if (r() < 0.38) add(d, m(between(45, 160)), 'expense', pick(['demo-efectivo', 'demo-nomina']), 'OXXO', 'super')
+    if (r() < 0.38) add(d, m(between(45, 160)), 'expense', cashOr(pick(['demo-efectivo', 'demo-nomina']), 'demo-nomina'), 'OXXO', 'super')
     if (r() < (isDec ? 0.2 : 0.13)) add(d, m(between(280, 750)), 'expense', 'demo-tdc', pick(['La Casa de Toño', 'Sushi Roll', 'El Califa', 'Tacos Orinoco', 'Vips']), 'restaurantes')
     if (r() < 0.1) add(d, m(between(190, 380)), 'expense', 'demo-tdc', pick(['Rappi', 'Uber Eats', 'DiDi Food']), 'restaurantes')
-    if (r() < 0.27) add(d, m(between(68, 125)), 'expense', pick(['demo-tdc', 'demo-efectivo']), pick(['Starbucks', 'Cielito Querido', 'Café de la esquina']), 'cafe')
+    if (r() < 0.27) add(d, m(between(68, 125)), 'expense', cashOr(pick(['demo-tdc', 'demo-efectivo']), 'demo-tdc'), pick(['Starbucks', 'Cielito Querido', 'Café de la esquina']), 'cafe')
     if (r() < 0.33) add(d, m(between(65, 190)), 'expense', 'demo-tdc', pick(['Uber', 'DiDi', 'Uber']), 'transporte')
     if (dt.getDate() === 9 || dt.getDate() === 24) add(d, m(between(650, 900)), 'expense', 'demo-nomina', 'Pemex', 'transporte')
     if (r() < 0.06) add(d, m(between(250, 1_600)), 'expense', 'demo-tdc', pick(['Amazon', 'Mercado Libre']), 'compras')
     if (dt.getDate() === 11 && dt.getMonth() % 2 === 0) add(d, m(between(900, 2_500)), 'expense', 'demo-tdc', 'Liverpool', 'compras')
     if (dt.getDate() === 14) add(d, m(between(180, 650)), 'expense', 'demo-nomina', 'Farmacias Guadalajara', 'salud')
     if (dt.getDate() === 19) add(d, m(between(220, 380)), 'expense', 'demo-tdc', 'Cinépolis', 'ocio')
-    if (dt.getDate() === 27) add(d, m(between(400, 800)), 'expense', 'demo-tdc', 'Bar La Cerveceria', 'ocio')
+    if (dt.getDate() === 27) add(d, m(between(400, 800)), 'expense', 'demo-tdc', 'Bar La Cervecería', 'ocio')
     if (dt.getDate() === 6) add(d, m(between(600, 950)), 'expense', 'demo-nomina', 'Petco', 'mascotas')
     if (isDec && dt.getDate() >= 6 && r() < 0.25) add(d, m(between(350, 1_200)), 'expense', 'demo-tdc', pick(['Liverpool', 'Amazon', 'Sanborns']), 'regalos')
     if (dt.getDate() === 28) add(d, m(between(120, 190)), 'income', 'demo-inversion', 'Rendimientos', 'inversiones')
-    if (dt.getDate() === 16) {
+    if (dt.getDate() === 16 && free() > m(3_000)) {
       add(d, m(3_000), 'transfer', 'demo-nomina', 'Ahorro mensual', undefined, { toAccountId: 'demo-ahorro' })
     }
-    if (dt.getDate() === 5) {
-      add(d, m(between(7_500, 9_500)), 'transfer', 'demo-nomina', 'Pago de tarjeta', undefined, { toAccountId: 'demo-tdc' })
+    if (dt.getDate() === 18) {
+      // Pay the whole statement when the account allows it, else as much as it can.
+      const owed = Math.max(0, -(bal.get('demo-tdc') ?? 0))
+      const pay = Math.min(owed, Math.max(0, free()))
+      if (pay > 0) add(d, pay, 'transfer', 'demo-nomina', 'Pago de tarjeta', undefined, { toAccountId: 'demo-tdc' })
     }
-    if (dt.getDate() === 2 && r() < 0.6) add(d, m(between(1_000, 1_500)), 'transfer', 'demo-nomina', 'Retiro en cajero', undefined, { toAccountId: 'demo-efectivo' })
+    if ((dt.getDate() === 2 || dt.getDate() === 17) && (bal.get('demo-efectivo') ?? 0) < m(800) && free() > m(1_500)) add(d, m(between(1_000, 1_500)), 'transfer', 'demo-nomina', 'Retiro en cajero', undefined, { toAccountId: 'demo-efectivo' })
   }
 
   const contributions = (amount: number, day: number, from: ISODate, initial = 0) => {

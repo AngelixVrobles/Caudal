@@ -59,7 +59,7 @@ export function AmountInput({
   }
   return (
     <div className={`input flex items-center gap-2 ${large ? 'min-h-[64px]' : ''}`}>
-      <span className={`text-mute font-semibold ${large ? 'text-xl' : 'text-sm'}`}>{cur}</span>
+      <span className={`shrink-0 text-mute font-semibold ${large ? 'text-xl' : 'text-sm'}`}>{cur}</span>
       <input
         id={id}
         inputMode="decimal"
@@ -100,7 +100,7 @@ export function Toggle({ checked, onChange, label, description }: { checked: boo
         onClick={() => onChange(!checked)}
         className={`relative h-[30px] w-[50px] shrink-0 rounded-full transition-colors duration-200 ${checked ? 'bg-brand' : 'bg-raised'}`}
       >
-        <span className={`absolute top-[3px] h-6 w-6 rounded-full bg-white transition-transform duration-200 ${checked ? 'translate-x-[23px]' : 'translate-x-[3px]'}`} />
+        <span className={`absolute left-0 top-[3px] h-6 w-6 rounded-full bg-white transition-transform duration-200 ${checked ? 'translate-x-[23px]' : 'translate-x-[3px]'}`} />
       </button>
     </div>
   )

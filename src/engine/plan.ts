@@ -103,7 +103,7 @@ export function simulate(ctx: Ctx, sts: SafeToSpend, fc: Forecast, w: Worth, inp
   const minAfter = fc.min.value - hitNow
   const avg = averages(ctx, 3)
   const base = avg.needs || avg.expense
-  const emergencyMonthsAfter = base > 0 ? (w.savings - (input.mode === 'cash' ? input.price : 0)) / base : null
+  const emergencyMonthsAfter = base > 0 ? (w.reserves - (input.mode === 'cash' ? input.price : 0)) / base : null
   const reasons: string[] = []
   let verdict: SimResult['verdict'] = 'yes'
   if (minAfter < 0) {
@@ -119,7 +119,7 @@ export function simulate(ctx: Ctx, sts: SafeToSpend, fc: Forecast, w: Worth, inp
   }
   if (input.mode !== 'cash' && avg.income > 0 && monthly > avg.income * 0.1) {
     if (verdict === 'yes') verdict = 'tight'
-    reasons.push('La mensualidad sería más del 10 % de tu ingreso mensual.')
+    reasons.push('La mensualidad sería más del 10% de tu ingreso mensual.')
   }
   if (emergencyMonthsAfter !== null && emergencyMonthsAfter < 1 && input.mode === 'cash') {
     if (verdict === 'yes') verdict = 'tight'

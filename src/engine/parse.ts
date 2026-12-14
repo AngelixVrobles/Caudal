@@ -246,7 +246,7 @@ export function guessCategory(
   return {}
 }
 
-function defaultAccount(data: AppData, today: ISODate): string | undefined {
+export function defaultAccount(data: AppData, today: ISODate): string | undefined {
   const live = data.accounts.filter((a) => !a.archived)
   const since = addDays(today, -45)
   const count = new Map<string, number>()

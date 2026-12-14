@@ -1,0 +1,685 @@
+import { useId, useRef, useState, type ReactNode } from 'react'
+import {
+  ChevronRight, Cloud, CloudOff, Download, FileSpreadsheet, Keyboard, LockKeyhole, MonitorDown, Plus, RotateCcw, ShieldCheck,
+  Trash2, Upload, X,
+} from 'lucide-react'
+import type { BudgetMethod, Category, Rule, Settings, Theme } from '../data/types'
+import { store, useData, useSettings, useStatus } from '../data/store'
+import { openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
+import { useAI, aiAvailable } from '../features/ai'
+import { useDesktop } from '../features/desktop'
+import { saveFile, savedMessage, txsCsv } from '../features/files'
+import { clearPin, lockNow, pinSupported, usePinOn } from '../features/pin'
+import { PinSetupSheet } from '../features/PinLock'
+import { REGIONS } from '../features/Onboarding'
+import { AmountInput, Segmented, Toggle } from '../ui/Field'
+import { PageHead, Tile } from '../ui/bits'
+import { Confirm, type ConfirmReq } from '../ui/Confirm'
+import { toast } from '../ui/toast'
+import { CURRENCIES, fmtNumber } from '../lib/money'
+
+// --- layout pieces ------------------------------------------------------------------------------
+
+function Section({ id, title, sub, children }: { id: string; title: string; sub?: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="card scroll-mt-24" id={`s-${id}`}>
+      <h2 id={id} className="text-[19px] leading-tight">
+        {title}
+      </h2>
+      {sub ? <p className="mt-1 text-[14px] text-mute">{sub}</p> : null}
+      <div className="mt-4">{children}</div>
+    </section>
+  )
+}
+
+function Row({ label, hint, children, htmlFor }: { label: string; hint?: ReactNode; children: ReactNode; htmlFor?: string }) {
+  return (
+    <div className="flex flex-col gap-2 border-t border-divider py-4 first:border-t-0 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+      <div className="min-w-0 sm:max-w-[52%]">
+        <label htmlFor={htmlFor} className="font-medium">
+          {label}
+        </label>
+        {hint ? <p className="mt-0.5 text-[13px] text-mute">{hint}</p> : null}
+      </div>
+      <div className="w-full sm:w-auto sm:min-w-[240px]">{children}</div>
+    </div>
+  )
+}
+
+// --- sections ------------------------------------------------------------------------------------
+
+const METHODS: { value: BudgetMethod; label: string; body: string }[] = [
+  { value: 'flex', label: 'Flexible', body: 'Fijos y ahorro primero; todo lo demás sale de una sola bolsa. El más simple.' },
+  { value: 'categories', label: 'Por categorías', body: 'Un límite para cada categoría de gasto.' },
+  { value: 'zero', label: 'Base cero', body: 'Asignas todo tu ingreso hasta que no quede nada sin plan.' },
+  { value: '503020', label: '50/30/20', body: 'Necesidades, deseos y ahorro en proporciones fijas.' },
+]
+
+function Profile({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
+  const data = useData()
+  const fid = useId()
+  const [name, setName] = useState(s.name ?? '')
+  const locked = data.txs.length > 0
+  const regions = REGIONS.some((r) => r.locale === s.locale) ? REGIONS : [{ locale: s.locale, label: s.locale, currency: s.baseCurrency }, ...REGIONS]
+  const changeCurrency = (code: string) => {
+    if (code === s.baseCurrency || locked) return
+    // Nothing is recorded yet, so accounts in the old currency only change their label.
+    const relabel = data.accounts.filter((a) => a.currency === s.baseCurrency).map((a) => ({ kind: 'accounts' as const, item: { ...a, currency: code } }))
+    if (relabel.length) store.bulk({ lists: relabel })
+    save({ baseCurrency: code })
+  }
+  return (
+    <Section id="perfil" title="Perfil y región">
+      <Row label="Tu nombre" hint="Para saludarte en Inicio. Opcional." htmlFor={`${fid}-n`}>
+        <input
+          id={`${fid}-n`}
+          className="input"
+          value={name}
+          maxLength={40}
+          autoComplete="given-name"
+          placeholder="¿Cómo te llamas?"
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => {
+            const v = name.trim()
+            if (v !== (s.name ?? '')) save({ name: v || undefined })
+          }}
+        />
+      </Row>
+      <Row label="País y formato" hint="Cómo se escriben fechas y cifras." htmlFor={`${fid}-l`}>
+        <select id={`${fid}-l`} className="input" value={s.locale} onChange={(e) => save({ locale: e.target.value })}>
+          {regions.map((r) => (
+            <option key={r.locale} value={r.locale}>
+              {r.label}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Row
+        label="Moneda principal"
+        hint={locked ? 'Se fija al registrar movimientos. Para otra moneda, crea una cuenta en esa moneda.' : 'En la que ves totales y presupuestos.'}
+        htmlFor={`${fid}-c`}
+      >
+        <select id={`${fid}-c`} className="input" value={s.baseCurrency} disabled={locked} onChange={(e) => changeCurrency(e.target.value)}>
+          {CURRENCIES.some((c) => c.code === s.baseCurrency) ? null : <option value={s.baseCurrency}>{s.baseCurrency}</option>}
+          {CURRENCIES.map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.code} · {c.name}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Rates s={s} save={save} />
+    </Section>
+  )
+}
+
+function RateRow({ code, s, save, used }: { code: string; s: Settings; save: (p: Partial<Settings>) => void; used: boolean }) {
+  const fid = useId()
+  const [text, setText] = useState(s.rates[code] ? String(s.rates[code]) : '')
+  const commit = () => {
+    const n = Number(text.replace(/\s/g, '').replace(',', '.'))
+    if (!text.trim()) return
+    if (!Number.isFinite(n) || n <= 0) {
+      setText(s.rates[code] ? String(s.rates[code]) : '')
+      toast('Escribe un tipo de cambio mayor que cero.', { tone: 'error' })
+      return
+    }
+    if (n !== s.rates[code]) save({ rates: { ...s.rates, [code]: n } })
+  }
+  const missing = used && !s.rates[code]
+  return (
+    <li className="flex items-center gap-2 py-1.5">
+      <label htmlFor={`${fid}-r`} className="w-[72px] shrink-0 text-[15px] font-medium">
+        1 {code} =
+      </label>
+      <div className={`input flex flex-1 items-center gap-2 ${missing ? 'border-warn' : ''}`}>
+        <input
+          id={`${fid}-r`}
+          inputMode="decimal"
+          className="num w-full bg-transparent outline-none"
+          value={text}
+          placeholder="0.00"
+          aria-invalid={missing || undefined}
+          onChange={(e) => setText(e.target.value.replace(/[^\d.,\s]/g, ''))}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit()
+          }}
+        />
+        <span className="shrink-0 text-sm font-semibold text-mute">{s.baseCurrency}</span>
+      </div>
+      {!used ? (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={`Quitar ${code}`}
+          onClick={() => {
+            const next = { ...s.rates }
+            delete next[code]
+            save({ rates: next })
+          }}
+        >
+          <X size={18} aria-hidden="true" />
+        </button>
+      ) : (
+        <span className="w-11 shrink-0" aria-hidden="true" />
+      )}
+    </li>
+  )
+}
+
+function Rates({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
+  const data = useData()
+  const fid = useId()
+  const used = new Set(data.accounts.filter((a) => a.currency !== s.baseCurrency).map((a) => a.currency))
+  const codes = [...new Set([...used, ...Object.keys(s.rates)])].filter((c) => c !== s.baseCurrency).sort()
+  const free = CURRENCIES.filter((c) => c.code !== s.baseCurrency && !codes.includes(c.code))
+  return (
+    <div className="border-t border-divider pt-4">
+      <div className="font-medium">Tipos de cambio</div>
+      <p className="mt-0.5 text-[13px] text-mute">Para sumar cuentas en otras monedas. Actualízalos cuando quieras; no se consultan solos.</p>
+      {codes.length ? (
+        <ul className="mt-3 max-w-[420px]">
+          {codes.map((c) => (
+            <RateRow key={c} code={c} s={s} save={save} used={used.has(c)} />
+          ))}
+        </ul>
+      ) : null}
+      <div className="mt-3 max-w-[420px]">
+        <label htmlFor={`${fid}-add`} className="sr-only">
+          Agregar una moneda
+        </label>
+        <select
+          id={`${fid}-add`}
+          className="input"
+          value=""
+          onChange={(e) => {
+            const c = e.target.value
+            if (c) save({ rates: { ...s.rates, [c]: s.rates[c] ?? 1 } })
+          }}
+        >
+          <option value="">+ Agregar una moneda…</option>
+          {free.map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.code} · {c.name}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  )
+}
+
+function BudgetPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
+  const fid = useId()
+  const [buffer, setBuffer] = useState<number | null>(s.buffer || null)
+  const [income, setIncome] = useState<number | null>(s.income || null)
+  return (
+    <Section id="presupuesto" title="Presupuesto">
+      <fieldset>
+        <legend className="font-medium">Método</legend>
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+          {METHODS.map((m) => (
+            <label key={m.value} className={`flex cursor-pointer gap-3 rounded-2xl border p-3.5 transition-colors ${s.method === m.value ? 'border-brand bg-brand/10' : 'border-line hover:bg-raised'}`}>
+              <input type="radio" name={`${fid}-m`} className="mt-1 h-4 w-4 shrink-0 accent-[#3d5cf5]" checked={s.method === m.value} onChange={() => save({ method: m.value })} />
+              <span>
+                <span className="block font-semibold">{m.label}</span>
+                <span className="mt-0.5 block text-[13px] text-mute">{m.body}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="mt-5">
+        <Row label="Tu mes empieza el día" hint="Si cobras a fin de mes, elige tu día de pago: el periodo irá de pago a pago." htmlFor={`${fid}-d`}>
+          <select id={`${fid}-d`} className="input" value={s.startDay} onChange={(e) => save({ startDay: Number(e.target.value) })}>
+            {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
+              <option key={d} value={d}>
+                {d === 1 ? '1 (inicio de mes)' : d}
+              </option>
+            ))}
+          </select>
+        </Row>
+        <Row label="Colchón de seguridad" hint="Dinero que «Disponible hoy» nunca cuenta como libre." htmlFor={`${fid}-b`}>
+          <div onBlur={() => (buffer ?? 0) !== s.buffer && save({ buffer: Math.max(0, buffer ?? 0) })}>
+            <AmountInput id={`${fid}-b`} value={buffer} onChange={setBuffer} />
+          </div>
+        </Row>
+        <Row label="Ingreso mensual esperado" hint="Solo se usa si no tienes ingresos recurrentes registrados." htmlFor={`${fid}-i`}>
+          <div onBlur={() => (income ?? undefined) !== s.income && save({ income: income && income > 0 ? income : undefined })}>
+            <AmountInput id={`${fid}-i`} value={income} onChange={setIncome} />
+          </div>
+        </Row>
+      </div>
+    </Section>
+  )
+}
+
+function Look({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
+  const ui = useUI()
+  return (
+    <Section id="apariencia" title="Apariencia">
+      <Row label="Tema">
+        <Segmented<Theme>
+          label="Tema"
+          value={s.theme}
+          onChange={(theme) => save({ theme })}
+          options={[
+            { value: 'dark', label: 'Oscuro' },
+            { value: 'light', label: 'Claro' },
+            { value: 'system', label: 'Automático' },
+          ]}
+        />
+      </Row>
+      <div className="border-t border-divider pt-3">
+        <Toggle checked={ui.privacy} onChange={togglePrivacy} label="Ocultar montos" description="Difumina las cifras hasta que pases el cursor o las toques. Atajo: P." />
+      </div>
+    </Section>
+  )
+}
+
+function Security() {
+  const pinOn = usePinOn()
+  const [setup, setSetup] = useState(false)
+  const [ask, setAsk] = useState<ConfirmReq | null>(null)
+  if (!pinSupported())
+    return (
+      <Section id="seguridad" title="Bloqueo con PIN">
+        <p className="text-[14px] text-mute">Este navegador no permite el bloqueo con PIN.</p>
+      </Section>
+    )
+  return (
+    <Section id="seguridad" title="Bloqueo con PIN" sub="Pide un PIN al abrir Caudal en este dispositivo y lo bloquea tras un minuto en segundo plano. El PIN no sale de aquí.">
+      <div className="flex flex-wrap items-center gap-2">
+        {pinOn ? (
+          <>
+            <span className="badge badge-pos mr-1">
+              <ShieldCheck size={12} aria-hidden="true" /> Activado
+            </span>
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => lockNow()}>
+              <LockKeyhole size={16} aria-hidden="true" /> Bloquear ahora
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSetup(true)}>
+              Cambiar PIN
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() =>
+                setAsk({
+                  title: '¿Quitar el PIN?',
+                  body: 'Caudal se abrirá sin pedir PIN en este dispositivo.',
+                  label: 'Quitar PIN',
+                  danger: true,
+                  run: () => {
+                    clearPin()
+                    toast('PIN quitado')
+                  },
+                })
+              }
+            >
+              Quitar PIN
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setSetup(true)}>
+            <LockKeyhole size={16} aria-hidden="true" /> Crear PIN
+          </button>
+        )}
+      </div>
+      {setup ? (
+        <PinSetupSheet onClose={() => setSetup(false)} />
+      ) : null}
+      {ask ? <Confirm req={ask} onClose={() => setAsk(null)} /> : null}
+    </Section>
+  )
+}
+
+function AiPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
+  const ai = useAI()
+  return (
+    <Section id="ia" title="Inteligencia artificial">
+      <Toggle
+        checked={s.ai}
+        onChange={(v) => save({ ai: v })}
+        label="Funciones con Claude"
+        description="Leer tickets, pegar estados de cuenta, categorizar y el Asistente. Apagadas, Caudal no le envía nada a Claude."
+      />
+      {s.ai && !aiAvailable() && ai.state === 'off' ? <p className="mt-2 text-[13px] text-mute">Esta vista no permite IA. Se activarán donde sí esté disponible.</p> : null}
+    </Section>
+  )
+}
+
+const GROUP_LABEL: Record<Category['group'], string> = { needs: 'Necesidad', wants: 'Deseo', savings: 'Ahorro', income: 'Ingreso' }
+const FLEX_LABEL: Record<Category['flex'], string> = { fixed: 'fijo', flexible: 'flexible', nonmonthly: 'no mensual' }
+
+function CatRow({ c }: { c: Category }) {
+  return (
+    <li>
+      <button type="button" className="row-btn flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left" onClick={() => openSheet({ kind: 'category', category: c })}>
+        <Tile icon={c.icon} color={c.color} size={34} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{c.name}</span>
+          <span className="block text-[12px] text-mute">{c.kind === 'income' ? 'Ingreso' : `${GROUP_LABEL[c.group]} · ${FLEX_LABEL[c.flex]}`}</span>
+        </span>
+        <ChevronRight size={18} className="shrink-0 text-mute" aria-hidden="true" />
+      </button>
+    </li>
+  )
+}
+
+function Categories() {
+  const data = useData()
+  const [showArchived, setShowArchived] = useState(false)
+  const live = data.categories.filter((c) => !c.archived)
+  const archived = data.categories.filter((c) => c.archived)
+  const groups = [
+    { title: 'Gastos', list: live.filter((c) => c.kind === 'expense') },
+    { title: 'Ingresos', list: live.filter((c) => c.kind === 'income') },
+  ]
+  return (
+    <Section id="categorias" title="Categorías" sub="Toca una para cambiar su nombre, ícono, grupo o archivarla.">
+      <div className="grid gap-5 lg:grid-cols-2">
+        {groups.map((g) => (
+          <div key={g.title}>
+            <h3 className="eyebrow mb-1.5 px-2">
+              {g.title} · {g.list.length}
+            </h3>
+            <ul>
+              {g.list.map((c) => (
+                <CatRow key={c.id} c={c} />
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn btn-soft btn-sm" onClick={() => openSheet({ kind: 'category' })}>
+          <Plus size={16} aria-hidden="true" /> Nueva categoría
+        </button>
+        {archived.length ? (
+          <button type="button" className="btn btn-ghost btn-sm" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
+            {showArchived ? 'Ocultar archivadas' : `Ver archivadas (${archived.length})`}
+          </button>
+        ) : null}
+      </div>
+      {showArchived && archived.length ? (
+        <ul className="mt-2 opacity-80">
+          {archived.map((c) => (
+            <CatRow key={c.id} c={c} />
+          ))}
+        </ul>
+      ) : null}
+    </Section>
+  )
+}
+
+function Rules() {
+  const data = useData()
+  const { ctx } = useDerived()
+  const rules = [...data.rules].sort((a, b) => b.createdAt - a.createdAt)
+  const drop = (r: Rule) => {
+    store.remove('rules', r.id)
+    toast('Regla borrada', { action: { label: 'Deshacer', run: () => store.upsert('rules', r) } })
+  }
+  return (
+    <Section id="reglas" title="Reglas automáticas" sub="Cuando un concepto contiene la palabra, Caudal elige la categoría por ti.">
+      {rules.length ? (
+        <ul className="divide-y divide-divider">
+          {rules.map((r) => {
+            const c = ctx.cat.get(r.categoryId)
+            return (
+              <li key={r.id} className="flex items-center gap-3 py-2">
+                <Tile icon={c?.icon ?? 'CircleDashed'} color={c?.color} size={30} />
+                <span className="min-w-0 flex-1 text-[15px]">
+                  <span className="font-medium">«{r.match}»</span> <span className="text-mute">→</span> {c?.name ?? 'Categoría borrada'}
+                  {r.rename ? <span className="text-mute"> · se renombra a {r.rename}</span> : null}
+                </span>
+                <button type="button" className="icon-btn" aria-label={`Borrar la regla «${r.match}»`} onClick={() => drop(r)}>
+                  <Trash2 size={18} aria-hidden="true" />
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="text-[14px] text-mute">Aún no tienes reglas. Cuando cambies la categoría de un movimiento, Caudal te ofrecerá crear una.</p>
+      )}
+    </Section>
+  )
+}
+
+function DesktopPrefs() {
+  const dk = useDesktop()
+  if (!dk.d || (dk.install === 'unavailable' && !dk.inApp)) return null
+  const d = dk.d
+  const install = async () => {
+    try {
+      const r = await d.install.request()
+      if (r === 'installed') {
+        dk.setInstall('installed')
+        toast('Caudal quedó instalada en tu computadora')
+      } else if (r === 'failed') toast('No se pudo instalar. Intenta de nuevo.', { tone: 'error' })
+    } catch {
+      toast('No se pudo instalar. Intenta de nuevo.', { tone: 'error' })
+    }
+  }
+  const ask = async (name: 'notifications' | 'menu-bar') => {
+    if (!d.permissions) return
+    try {
+      const r = await d.permissions.request([name])
+      dk.setPerm({ ...dk.perm, ...r })
+    } catch {
+      toast('No se pudo pedir el permiso. Revísalo en la configuración de tu sistema e intenta de nuevo.', { tone: 'error' })
+    }
+  }
+  const perms: { name: 'notifications' | 'menu-bar'; label: string; hint: string }[] = [
+    { name: 'notifications', label: 'Recordatorios de pagos', hint: 'Un aviso el día antes de cada cargo programado.' },
+    { name: 'menu-bar', label: 'Total en la barra de menús', hint: 'Tu «Disponible hoy» siempre a la vista.' },
+  ]
+  return (
+    <Section id="escritorio" title="App de escritorio" sub="Caudal en tu Dock o barra de tareas, con su ícono y avisos.">
+      {dk.inApp ? (
+        d.permissions ? (
+          perms.map((p) => {
+            const st = dk.perm[p.name]
+            return (
+              <Row key={p.name} label={p.label} hint={p.hint}>
+                {st === 'granted' ? (
+                  <span className="badge badge-pos">
+                    <ShieldCheck size={12} aria-hidden="true" /> Activado
+                  </span>
+                ) : st === 'denied' ? (
+                  <span className="text-[13px] text-mute">Bloqueado en la configuración de tu sistema.</span>
+                ) : st === 'unavailable' ? (
+                  <span className="text-[13px] text-mute">No disponible en este sistema.</span>
+                ) : (
+                  <button type="button" className="btn btn-soft btn-sm" onClick={() => void ask(p.name)}>
+                    Activar
+                  </button>
+                )}
+              </Row>
+            )
+          })
+        ) : (
+          <p className="text-[14px] text-mute">Estás usando la app instalada.</p>
+        )
+      ) : dk.install === 'installed' ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="badge badge-pos">
+            <ShieldCheck size={12} aria-hidden="true" /> Instalada
+          </span>
+          {d.install.open ? (
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => void d.install.open?.()}>
+              Abrir la app
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => void install()}>
+          <MonitorDown size={16} aria-hidden="true" /> Instalar app
+        </button>
+      )}
+    </Section>
+  )
+}
+
+function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
+  const data = useData()
+  const st = useStatus()
+  const { ctx, today } = useDerived()
+  const file = useRef<HTMLInputElement>(null)
+  const counts = `${fmtNumber(data.txs.length, s.locale)} movimientos · ${data.accounts.length} cuentas · ${data.goals.length} metas`
+
+  const backup = async () => {
+    const r = await saveFile(`caudal-respaldo-${today}.json`, JSON.stringify(store.exportAll(), null, 1))
+    const m = savedMessage(r, 'Respaldo')
+    if (m) toast(m.text, { tone: m.tone })
+  }
+  const csv = async () => {
+    const r = await saveFile(`caudal-movimientos-${today}.csv`, txsCsv(data.txs, ctx))
+    const m = savedMessage(r, 'CSV')
+    if (m) toast(m.text, { tone: m.tone })
+  }
+  const restore = async (f: File | undefined) => {
+    if (!f) return
+    if (f.size > 20 * 1024 * 1024) return toast('Ese archivo es demasiado grande para ser un respaldo. Elige el .json que descargaste en Ajustes.', { tone: 'error' })
+    let raw: unknown
+    try {
+      raw = JSON.parse(await f.text())
+    } catch {
+      return toast('No pudimos leer ese archivo. Elige el .json que descargaste en Ajustes.', { tone: 'error' })
+    }
+    const docs = (raw as { app?: unknown; docs?: Record<string, { items?: Record<string, unknown> }> } | null)?.docs
+    if ((raw as { app?: unknown } | null)?.app !== 'caudal' || !docs || typeof docs !== 'object') return toast('Ese archivo no es un respaldo de Caudal. Elige el .json que descargaste en Ajustes.', { tone: 'error' })
+    const n = Object.values(docs).reduce((sum, d) => sum + (d && typeof d.items === 'object' && d.items ? Object.keys(d.items).length : 0), 0)
+    ask({
+      title: 'Restaurar respaldo',
+      body: `Se combinarán ${fmtNumber(n, s.locale)} elementos con tus datos actuales. Lo que tenga el mismo identificador se reemplaza; lo demás se conserva.`,
+      label: 'Restaurar',
+      run: () => {
+        const r = store.importAll(raw)
+        toast(r.ok ? `Respaldo restaurado: ${fmtNumber(r.count, s.locale)} elementos` : 'No se pudo restaurar el respaldo.', { tone: r.ok ? 'ok' : 'error' })
+      },
+    })
+  }
+
+  return (
+    <Section id="datos" title="Tus datos">
+      <div className="flex items-start gap-3 rounded-2xl bg-sunken p-3.5">
+        {st.mode === 'local' ? <CloudOff size={20} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" /> : <Cloud size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />}
+        <div className="text-[14px]">
+          <div className="font-medium">
+            {st.mode === 'local'
+              ? 'Modo local: tus datos viven solo en este navegador.'
+              : st.mode === 'db'
+                ? st.pending
+                  ? 'Guardando cambios…'
+                  : 'Guardado en tu cuenta de Claude. Solo tú puedes verlo.'
+                : 'Conectando…'}
+          </div>
+          <div className="mt-0.5 text-mute">{counts}</div>
+        </div>
+      </div>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        <button type="button" className="btn btn-soft justify-start" onClick={() => void backup()}>
+          <Download size={18} aria-hidden="true" /> Descargar respaldo
+        </button>
+        <button type="button" className="btn btn-soft justify-start" onClick={() => file.current?.click()} disabled={st.readOnly}>
+          <Upload size={18} aria-hidden="true" /> Restaurar respaldo
+        </button>
+        <button type="button" className="btn btn-soft justify-start" onClick={() => void csv()} disabled={!data.txs.length}>
+          <FileSpreadsheet size={18} aria-hidden="true" /> Exportar movimientos (CSV)
+        </button>
+        <button type="button" className="btn btn-soft justify-start" onClick={() => openSheet({ kind: 'csv' })} disabled={st.readOnly}>
+          <FileSpreadsheet size={18} aria-hidden="true" /> Importar CSV de tu banco
+        </button>
+      </div>
+      <input
+        ref={file}
+        type="file"
+        accept="application/json,.json"
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          void restore(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
+      <div className="mt-6 border-t border-divider pt-4">
+        <h3 className="font-semibold text-neg">Zona de cuidado</h3>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {s.demo ? (
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              onClick={() =>
+                ask({
+                  title: 'Borrar los datos de ejemplo',
+                  body: 'Se borran las cuentas, movimientos y metas de ejemplo, y empiezas a configurar Caudal con tus datos reales.',
+                  label: 'Borrar y empezar',
+                  danger: true,
+                  run: () => void store.wipe().then(() => toast('Listo. Empecemos con tus datos.')),
+                })
+              }
+            >
+              <RotateCcw size={16} aria-hidden="true" /> Borrar ejemplo y empezar
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            disabled={st.readOnly}
+            onClick={() =>
+              ask({
+                title: 'Borrar todos tus datos',
+                body: 'Se borran para siempre tus cuentas, movimientos, presupuestos, metas y ajustes. Descarga un respaldo antes si quieres conservar algo.',
+                label: 'Borrar todo',
+                danger: true,
+                typeWord: 'BORRAR',
+                run: () => void store.wipe().then(() => toast('Tus datos se borraron.')),
+              })
+            }
+          >
+            <Trash2 size={16} aria-hidden="true" /> Borrar todos mis datos
+          </button>
+        </div>
+      </div>
+    </Section>
+  )
+}
+
+// --- screen -----------------------------------------------------------------------------------------
+
+export function Ajustes() {
+  const s = useSettings()
+  const [ask, setAsk] = useState<ConfirmReq | null>(null)
+  const save = (p: Partial<Settings>) => store.saveSettings({ ...store.data.settings!, ...p })
+  return (
+    <div className="max-w-[860px]">
+      <PageHead
+        title="Ajustes"
+        sub="Tu región, cómo presupuestas, la seguridad y tus datos."
+        actions={
+          <button type="button" className="btn btn-ghost btn-sm max-lg:hidden" onClick={() => openSheet({ kind: 'shortcuts' })}>
+            <Keyboard size={16} aria-hidden="true" /> Atajos de teclado
+          </button>
+        }
+      />
+      <div className="flex flex-col gap-4 sm:gap-5">
+        <Profile s={s} save={save} />
+        <BudgetPrefs s={s} save={save} />
+        <Look s={s} save={save} />
+        <Security />
+        <AiPrefs s={s} save={save} />
+        <Categories />
+        <Rules />
+        <DesktopPrefs />
+        <DataPrefs s={s} ask={setAsk} />
+        <p className="pb-4 text-center text-[13px] text-mute">Caudal · Tus finanzas, claras y privadas.</p>
+      </div>
+      {ask ? <Confirm req={ask} onClose={() => setAsk(null)} /> : null}
+    </div>
+  )
+}

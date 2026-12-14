@@ -1,0 +1,431 @@
+import { useSyncExternalStore } from 'react'
+import type { ChatTurn, SampleTool } from '../app/platform'
+import type { AppData, Tx } from '../data/types'
+import { store } from '../data/store'
+import { derivedFor } from '../app/state'
+import { addDays, isISODate, periodFor, todayISO, type ISODate } from '../lib/dates'
+import { fmtMoney } from '../lib/money'
+import { norm, prettyPayee, uid } from '../lib/text'
+import { summarize, txBase, goalSaved, goalMonthly } from '../engine/finance'
+import { simulate, type PayMode, type SimResult } from '../engine/plan'
+import { defaultAccount, guessCategory } from '../engine/parse'
+import { aiCaps, aiError, getSample } from './ai'
+
+// --- conversation state (memory only: closes with the tab) ---------------------------------
+
+export interface TxCard {
+  kind: 'tx'
+  id: string
+  tx: Tx
+  status: 'pending' | 'saved' | 'dismissed'
+}
+export interface BudgetCard {
+  kind: 'budget'
+  id: string
+  items: { categoryId: string; amount: number }[]
+  status: 'pending' | 'saved' | 'dismissed'
+}
+export interface SimCard {
+  kind: 'sim'
+  id: string
+  price: number
+  mode: PayMode
+  months: number
+  result: SimResult
+}
+export type Card = TxCard | BudgetCard | SimCard
+
+export interface Msg {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  cards: Card[]
+  error?: string
+  pending?: boolean
+  stopped?: boolean
+  tools?: string[]
+}
+
+let msgs: Msg[] = []
+const subs = new Set<() => void>()
+const set = (next: Msg[]) => {
+  msgs = next
+  for (const f of subs) f()
+}
+const patch = (id: string, p: Partial<Msg> | ((m: Msg) => Partial<Msg>)) => set(msgs.map((m) => (m.id === id ? { ...m, ...(typeof p === 'function' ? p(m) : p) } : m)))
+
+export function useChat(): Msg[] {
+  return useSyncExternalStore(
+    (f) => {
+      subs.add(f)
+      return () => subs.delete(f)
+    },
+    () => msgs,
+  )
+}
+export function updateCard(msgId: string, cardId: string, p: Partial<TxCard> | Partial<BudgetCard>) {
+  patch(msgId, (m) => ({ cards: m.cards.map((c) => (c.id === cardId ? ({ ...c, ...p } as Card) : c)) }))
+}
+let current: AbortController | null = null
+export function stopChat() {
+  current?.abort()
+}
+/** Empties the conversation and hands back what was there, for Deshacer. */
+export function clearChat(): Msg[] {
+  current?.abort()
+  const old = msgs
+  set([])
+  return old
+}
+export function restoreChat(old: Msg[]) {
+  if (!msgs.length) set(old.map((m) => (m.pending ? { ...m, pending: false, stopped: true } : m)))
+}
+/** Sends the question behind a failed answer again. */
+export function retry(botId: string) {
+  if (current) return
+  const i = msgs.findIndex((m) => m.id === botId)
+  const q = i > 0 ? msgs[i - 1] : undefined
+  if (!q || q.role !== 'user') return
+  set(msgs.slice(0, i - 1).concat(msgs.slice(i + 1)))
+  void send(q.text)
+}
+export const isBusy = () => !!current
+
+// --- helpers ------------------------------------------------------------------------------------
+
+const units = (cents: number) => Math.round(cents) / 100
+const cents = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.replace(/[^\d.-]/g, '')) : NaN
+  return Number.isFinite(n) ? Math.round(n * 100) : null
+}
+const str = (v: unknown, max = 80) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+
+function findCat(data: AppData, v: unknown, kind?: 'expense' | 'income') {
+  const s = norm(str(v))
+  if (!s) return undefined
+  return data.categories.find((c) => (!kind || c.kind === kind) && !c.archived && (c.id === s || norm(c.name) === s)) ?? data.categories.find((c) => (!kind || c.kind === kind) && !c.archived && norm(c.name).includes(s))
+}
+function findAcc(data: AppData, v: unknown) {
+  const s = norm(str(v))
+  if (!s) return undefined
+  return data.accounts.find((a) => !a.archived && (a.id === s || norm(a.name) === s)) ?? data.accounts.find((a) => !a.archived && norm(a.name).includes(s))
+}
+
+function context(): { text: string } {
+  const data = store.data
+  const s = data.settings
+  if (!s) return { text: '' }
+  const today = todayISO()
+  const d = derivedFor(data, s, today)
+  const m = (c: number) => fmtMoney(c, s.baseCurrency, s.locale)
+  const top = [...d.cur.byCat.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([id, v]) => `${d.ctx.cat.get(id)?.name ?? id} ${m(v)}`)
+    .join('; ')
+  const bills = d.soon
+    .filter((u) => u.r.type === 'expense')
+    .slice(0, 6)
+    .map((u) => `${u.r.name} ${m(u.r.amount)} el ${u.date}`)
+    .join('; ')
+  const lines = [
+    `Hoy es ${today}. Moneda principal: ${s.baseCurrency}. Formato regional: ${s.locale}.${s.name ? ` La persona se llama ${s.name}.` : ''}`,
+    `Periodo actual: ${d.ctx.period.start} a ${d.ctx.period.end}. Método de presupuesto: ${s.method}.`,
+    `Disponible para gastar hoy: ${m(d.sts.today)} (≈ ${m(d.sts.perDay)} por día, ${d.sts.daysLeft} días restantes, ${m(d.sts.leftPeriod)} libres en el periodo).`,
+    `Dinero en cuentas de uso diario: ${m(d.worth.liquid)}. Ahorro e inversión: ${m(d.worth.saved)}. Reservas de efectivo (débito, efectivo y ahorro): ${m(d.worth.reserves)}. Deudas: ${m(d.worth.debts)}. Patrimonio neto: ${m(d.worth.net)}.`,
+    `Este periodo: ingresos ${m(d.cur.income)}, gastos ${m(d.cur.expense)}. Principales gastos: ${top || 'ninguno'}.`,
+    `Próximos pagos (14 días): ${bills || 'ninguno'}.`,
+    `Salud financiera: ${d.health.score}/100.`,
+    `Categorías (id=nombre): ${data.categories
+      .filter((c) => !c.archived)
+      .map((c) => `${c.id}=${c.name}`)
+      .join(', ')}.`,
+    `Cuentas (id=nombre): ${data.accounts
+      .filter((a) => !a.archived)
+      .map((a) => `${a.id}=${a.name}`)
+      .join(', ') || 'ninguna'}.`,
+  ]
+  return { text: lines.join('\n') }
+}
+
+const PREAMBLE = `Eres el asistente de Caudal, una app de finanzas personales. Hablas español neutro, cálido y directo, como un amigo que sabe de dinero.
+Reglas:
+- Usa las herramientas para consultar datos antes de dar cifras. Nunca inventes montos, fechas ni movimientos.
+- Para registrar un movimiento usa proponer_movimiento; para límites de presupuesto, proponer_presupuesto. La persona confirma en la app; no digas que ya quedó guardado.
+- Para preguntas tipo "¿me alcanza?" usa simular_compra.
+- Respuestas breves: 2 a 6 líneas. Puedes usar listas con "- " y **negritas**. No uses tablas ni encabezados.
+- Si te piden algo fuera de finanzas personales, redirige con amabilidad.
+- No des asesoría de inversión específica (qué acción comprar); sí principios generales.
+Contexto actual:`
+
+// --- tools ----------------------------------------------------------------------------------------
+
+function makeTools(botId: string): SampleTool[] {
+  const addCard = (c: Card) => patch(botId, (m) => ({ cards: [...m.cards, c] }))
+  const noteTool = (name: string) => patch(botId, (m) => ({ tools: [...(m.tools ?? []), name] }))
+  const ctxNow = () => {
+    const data = store.data
+    const s = data.settings!
+    return { data, s, d: derivedFor(data, s, todayISO()) }
+  }
+  return [
+    {
+      name: 'buscar_movimientos',
+      description: 'Busca movimientos por texto (comercio, nota), categoría, tipo y rango de fechas. Devuelve hasta 40 y el total.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          texto: { type: 'string', description: 'Palabra a buscar en el comercio o la nota' },
+          categoria: { type: 'string', description: 'id o nombre de categoría' },
+          tipo: { type: 'string', enum: ['gasto', 'ingreso', 'transferencia'] },
+          desde: { type: 'string', description: 'YYYY-MM-DD' },
+          hasta: { type: 'string', description: 'YYYY-MM-DD' },
+          limite: { type: 'number' },
+        },
+      },
+      execute: (i) => {
+        noteTool('Buscó movimientos')
+        const { data, d } = ctxNow()
+        const q = norm(str(i.texto))
+        const cat = findCat(data, i.categoria)
+        const type = i.tipo === 'ingreso' ? 'income' : i.tipo === 'transferencia' ? 'transfer' : i.tipo === 'gasto' ? 'expense' : null
+        const from = isISODate(i.desde) ? i.desde : '0000-01-01'
+        const to = isISODate(i.hasta) ? i.hasta : '9999-12-31'
+        const lim = Math.max(1, Math.min(40, Number(i.limite) || 25))
+        let total = 0
+        let count = 0
+        const out: unknown[] = []
+        for (const t of data.txs) {
+          if (t.date < from || t.date > to) continue
+          if (type && t.type !== type) continue
+          if (cat && t.categoryId !== cat.id && !t.splits?.some((x) => x.categoryId === cat.id)) continue
+          if (q && !norm(`${t.payee} ${t.note ?? ''}`).includes(q)) continue
+          count++
+          total += txBase(d.ctx, t)
+          if (out.length < lim)
+            out.push({ fecha: t.date, concepto: t.payee, monto: units(t.amount), tipo: t.type, categoria: d.ctx.cat.get(t.categoryId ?? '')?.name ?? null, cuenta: d.ctx.acc.get(t.accountId)?.name ?? null })
+        }
+        return { encontrados: count, total: units(total), movimientos: out }
+      },
+    },
+    {
+      name: 'resumen_periodo',
+      description: 'Ingresos, gastos y gasto por categoría entre dos fechas (por defecto, el periodo actual).',
+      inputSchema: { type: 'object', properties: { desde: { type: 'string' }, hasta: { type: 'string' } } },
+      execute: (i) => {
+        noteTool('Revisó un resumen')
+        const { s, d } = ctxNow()
+        const p = periodFor(todayISO(), s.startDay)
+        const from = isISODate(i.desde) ? i.desde : p.start
+        const to = isISODate(i.hasta) ? i.hasta : p.end
+        const sum = summarize(d.ctx, from, to)
+        return {
+          desde: from,
+          hasta: to,
+          ingresos: units(sum.income),
+          gastos: units(sum.expense),
+          neto: units(sum.net),
+          por_grupo: { necesidades: units(sum.byGroup.needs), deseos: units(sum.byGroup.wants), ahorro: units(sum.byGroup.savings) },
+          por_categoria: [...sum.byCat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([id, v]) => ({ categoria: d.ctx.cat.get(id)?.name ?? id, monto: units(v) })),
+          principales_comercios: [...sum.byPayee.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([p2, v]) => ({ comercio: p2, monto: units(v) })),
+        }
+      },
+    },
+    {
+      name: 'presupuesto_actual',
+      description: 'Límites de presupuesto del periodo actual: gastado, disponible y ritmo por categoría.',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => {
+        noteTool('Revisó tu presupuesto')
+        const { d } = ctxNow()
+        return {
+          lineas: d.lines.map((l) => ({ categoria: l.cat.name, id: l.cat.id, limite: units(l.available), gastado: units(l.spent), libre: units(l.left), ritmo: l.pace })),
+          flexible: { limite: units(d.sts.flexBudget), gastado: units(d.sts.flexSpent) },
+        }
+      },
+    },
+    {
+      name: 'proyeccion_saldo',
+      description: 'Proyección del saldo de las cuentas de uso diario para los próximos 30 días, con pagos e ingresos programados.',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => {
+        noteTool('Proyectó tu saldo')
+        const { d } = ctxNow()
+        return {
+          hoy: units(d.fc.start),
+          en_30_dias: units(d.fc.end),
+          minimo: units(d.fc.min.value),
+          fecha_minimo: d.fc.min.date,
+          primera_fecha_negativa: d.fc.firstBelow,
+          gasto_diario_promedio: units(d.fc.avgDaily),
+          eventos: d.fc.events.slice(0, 15).map((e) => ({ fecha: e.date, nombre: e.name, monto: units(e.amount) })),
+        }
+      },
+    },
+    {
+      name: 'metas_y_deudas',
+      description: 'Metas de ahorro (ahorrado, meta, aporte mensual) y deudas (saldo, tasa, pago mínimo).',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => {
+        noteTool('Revisó metas y deudas')
+        const { data, d } = ctxNow()
+        return {
+          metas: data.goals.filter((g) => !g.archived).map((g) => ({ nombre: g.name, ahorrado: units(goalSaved(g)), meta: units(g.target), fecha: g.targetDate ?? null, aporte_mensual: units(goalMonthly(g, d.today)) })),
+          deudas: data.accounts
+            .filter((a) => !a.archived && (a.type === 'credit' || a.type === 'loan'))
+            .map((a) => ({ nombre: a.name, saldo: units(Math.max(0, -(d.bal.get(a.id) ?? 0))), tasa_anual: a.apr ?? null, pago_minimo: a.minPayment ? units(a.minPayment) : null, limite: a.creditLimit ? units(a.creditLimit) : null })),
+          suscripciones: data.recurring.filter((r) => r.active && r.subscription).map((r) => ({ nombre: r.name, monto: units(r.amount), frecuencia: r.freq })),
+        }
+      },
+    },
+    {
+      name: 'simular_compra',
+      description: 'Evalúa si una compra cabe en el plan: de contado, a meses sin intereses (msi) o a crédito con tasa anual.',
+      inputSchema: {
+        type: 'object',
+        properties: { precio: { type: 'number' }, forma: { type: 'string', enum: ['contado', 'msi', 'credito'] }, meses: { type: 'number' }, tasa_anual: { type: 'number' } },
+        required: ['precio'],
+      },
+      execute: (i) => {
+        noteTool('Simuló la compra')
+        const { d } = ctxNow()
+        const price = cents(i.precio)
+        if (!price || price <= 0) return { error: 'precio inválido' }
+        const mode: PayMode = i.forma === 'msi' ? 'msi' : i.forma === 'credito' ? 'credit' : 'cash'
+        const months = Math.max(1, Math.min(60, Math.round(Number(i.meses) || (mode === 'cash' ? 1 : 12))))
+        const apr = Math.max(0, Math.min(300, Number(i.tasa_anual) || 45))
+        const r = simulate(d.ctx, d.sts, d.fc, d.worth, { price, mode, months, apr })
+        addCard({ kind: 'sim', id: uid(8), price, mode, months, result: r })
+        return { veredicto: r.verdict, mensualidad: units(r.monthly), costo_total: units(r.totalCost), intereses: units(r.interestCost), queda_en_periodo: units(r.leftAfter), saldo_minimo_30d: units(r.minAfter), razones: r.reasons }
+      },
+    },
+    {
+      name: 'proponer_movimiento',
+      description: 'Propone registrar un gasto, ingreso o transferencia. La persona lo confirma en la app.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          monto: { type: 'number' },
+          tipo: { type: 'string', enum: ['gasto', 'ingreso', 'transferencia'] },
+          concepto: { type: 'string' },
+          categoria: { type: 'string', description: 'id o nombre' },
+          cuenta: { type: 'string', description: 'id o nombre de la cuenta' },
+          cuenta_destino: { type: 'string', description: 'solo para transferencias' },
+          fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' },
+        },
+        required: ['monto', 'tipo'],
+      },
+      execute: (i) => {
+        const { data } = ctxNow()
+        const today = todayISO()
+        const amount = cents(i.monto)
+        if (!amount || amount <= 0) return { error: 'monto inválido' }
+        const type = i.tipo === 'ingreso' ? 'income' : i.tipo === 'transferencia' ? 'transfer' : 'expense'
+        const payee = prettyPayee(str(i.concepto)) || (type === 'transfer' ? 'Transferencia' : type === 'income' ? 'Ingreso' : 'Gasto')
+        const acc = findAcc(data, i.cuenta)?.id ?? defaultAccount(data, today)
+        if (!acc) return { error: 'No hay cuentas. Pide a la persona que cree una en Cuentas.' }
+        const date: ISODate = isISODate(i.fecha) && i.fecha <= addDays(today, 1) ? i.fecha : today
+        const tx: Tx = { id: uid(), date, amount, type, accountId: acc, payee, source: 'ai', createdAt: Date.now() }
+        if (type === 'transfer') {
+          const to = findAcc(data, i.cuenta_destino)
+          if (!to || to.id === acc) return { error: 'Falta una cuenta de destino distinta.' }
+          tx.toAccountId = to.id
+        } else {
+          const c = findCat(data, i.categoria, type) ?? data.categories.find((x) => x.id === guessCategory(data, payee, type).id)
+          if (c) tx.categoryId = c.id
+        }
+        addCard({ kind: 'tx', id: uid(8), tx, status: 'pending' })
+        return { propuesto: true, nota: 'Se muestra una tarjeta para que la persona confirme.' }
+      },
+    },
+    {
+      name: 'proponer_presupuesto',
+      description: 'Propone límites mensuales por categoría. La persona los aplica en la app.',
+      inputSchema: {
+        type: 'object',
+        properties: { limites: { type: 'array', items: { type: 'object', properties: { categoria: { type: 'string' }, monto: { type: 'number' } }, required: ['categoria', 'monto'] } } },
+        required: ['limites'],
+      },
+      execute: (i) => {
+        const { data } = ctxNow()
+        const items: { categoryId: string; amount: number }[] = []
+        if (Array.isArray(i.limites))
+          for (const it of (i.limites as unknown[]).slice(0, 25)) {
+            const o = (it ?? {}) as Record<string, unknown>
+            const c = findCat(data, o.categoria, 'expense')
+            const a = cents(o.monto)
+            if (c && a && a > 0 && !items.some((x) => x.categoryId === c.id)) items.push({ categoryId: c.id, amount: a })
+          }
+        if (!items.length) return { error: 'Ninguna categoría válida.' }
+        addCard({ kind: 'budget', id: uid(8), items, status: 'pending' })
+        return { propuesto: true, categorias: items.length }
+      },
+    },
+  ]
+}
+
+// --- sending ---------------------------------------------------------------------------------------
+
+function toTurns(history: Msg[]): ChatTurn[] {
+  const turns: ChatTurn[] = []
+  for (const m of history) {
+    if (m.pending || (m.role === 'assistant' && !m.text && !m.cards.length)) continue
+    let content = m.text
+    if (m.role === 'assistant' && m.cards.length) {
+      const notes = m.cards.map((c) => (c.kind === 'tx' ? `[propuesta de movimiento: ${c.tx.payee} ${units(c.tx.amount)} · ${c.status === 'saved' ? 'guardado' : c.status === 'dismissed' ? 'descartado' : 'sin confirmar'}]` : c.kind === 'budget' ? `[propuesta de presupuesto · ${c.status === 'saved' ? 'aplicada' : c.status === 'dismissed' ? 'descartada' : 'sin confirmar'}]` : `[simulación de compra de ${units(c.price)}: ${c.result.verdict}]`))
+      content = `${content}\n${notes.join('\n')}`.trim()
+    }
+    if (!content) continue
+    const last = turns[turns.length - 1]
+    if (last && last.role === m.role) last.content += `\n${content}`
+    else turns.push({ role: m.role, content })
+  }
+  const recent = turns.slice(-16)
+  // The window must open and close on the person's words.
+  while (recent.length && recent[0].role !== 'user') recent.shift()
+  return recent
+}
+
+export async function send(text: string) {
+  const q = text.trim().slice(0, 2000)
+  if (!q || current) return
+  const sample = getSample()
+  const user: Msg = { id: uid(), role: 'user', text: q, cards: [] }
+  const bot: Msg = { id: uid(), role: 'assistant', text: '', cards: [], pending: true }
+  set([...msgs, user, bot])
+  if (!sample) {
+    patch(bot.id, { pending: false, error: 'La IA no está disponible en esta vista.' })
+    return
+  }
+  const turns = toTurns(msgs.filter((m) => m.id !== bot.id))
+  turns[0] = { role: 'user', content: `${PREAMBLE}\n${context().text}\n\n---\n${turns[0].content}` }
+  const ac = new AbortController()
+  current = ac
+  let live = ''
+  const onText = ({ text: whole }: { text: string }) => {
+    if (/^thinking/i.test(whole.trim())) return
+    live = whole
+    patch(bot.id, { text: live })
+  }
+  try {
+    // Tool calls are never cached; a plain chat turn opts out of the 5-minute replay.
+    const r = aiCaps().tools
+      ? await sample(turns, { signal: ac.signal, tools: makeTools(bot.id), modelTier: 'default', onText })
+      : await sample(turns, { signal: ac.signal, modelTier: 'default', cache: false, onText })
+    patch(bot.id, { pending: false, text: (r.text || live).trim() })
+  } catch (e) {
+    if (ac.signal.aborted) patch(bot.id, { pending: false, text: live.trim(), stopped: true })
+    else {
+      const msg = aiError(e)
+      patch(bot.id, { pending: false, text: live.trim(), error: msg || undefined, stopped: !msg })
+    }
+  } finally {
+    if (current === ac) current = null
+    for (const f of subs) f()
+  }
+}
+
+export const fmtCardMoney = (c: number) => {
+  const s = store.data.settings
+  return fmtMoney(c, s?.baseCurrency ?? 'MXN', s?.locale ?? 'es-MX')
+}

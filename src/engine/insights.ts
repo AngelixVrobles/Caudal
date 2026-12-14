@@ -61,7 +61,7 @@ export function buildInsights(
       tone: 'warn',
       icon: 'Gauge',
       title: `${l.cat.name} va más rápido que el mes`,
-      body: `Llevas ${Math.round(l.pct * 100)} % del presupuesto y ha pasado ${Math.round((l.expected / Math.max(1, l.available)) * 100)} % del periodo.`,
+      body: `Llevas ${Math.round(l.pct * 100)}% del presupuesto y ha pasado ${Math.round((l.expected / Math.max(1, l.available)) * 100)}% del periodo.`,
       action: { label: 'Ver presupuesto', to: 'presupuesto' },
       weight: 70,
     })
@@ -83,7 +83,7 @@ export function buildInsights(
         tone: 'warn',
         icon: 'TrendingUp',
         title: `Más gasto de lo normal en ${cat(best.id)}`,
-        body: `Llevas {a}; tu promedio mensual es {b} (+${Math.round((best.spent / best.avg - 1) * 100)} %).`,
+        body: `Llevas {a}; tu promedio mensual es {b} (+${Math.round((best.spent / best.avg - 1) * 100)}%).`,
         money: { a: best.spent, b: best.avg },
         action: { label: 'Ver movimientos', to: 'movimientos' },
         weight: 60,
@@ -112,7 +112,7 @@ export function buildInsights(
       tone: 'warn',
       icon: 'BadgePercent',
       title: `${pc.r.name} subió de precio`,
-      body: `Pasó de {a} a {b} (+${Math.round(pc.pct * 100)} %). Son {c} más al año.`,
+      body: `Pasó de {a} a {b} (+${Math.round(pc.pct * 100)}%). Son {c} más al año.`,
       money: { a: pc.from, b: pc.to, c: Math.round((pc.to - pc.from) * 12) },
       action: { label: 'Revisar suscripción', to: 'recurrentes' },
       weight: 55,
@@ -217,8 +217,8 @@ export function buildInsights(
         id: `save:${pkey}`,
         tone: 'good',
         icon: 'PiggyBank',
-        title: `Vas ahorrando ${Math.round(rate * 100)} % de tu ingreso`,
-        body: 'Estás por encima del 20 % recomendado. Mueve lo que sobre a una meta.',
+        title: `Vas ahorrando ${Math.round(rate * 100)}% de tu ingreso`,
+        body: 'Estás por encima del 20% recomendado. Mueve lo que sobre a una meta.',
         action: { label: 'Ir a metas', to: 'metas' },
         weight: 35,
       })
@@ -258,10 +258,10 @@ export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): H
     label: 'Tasa de ahorro',
     score: avg.income > 0 ? clamp(rate / 0.2) : 0,
     weight: 25,
-    detail: avg.income > 0 ? `${Math.round(rate * 100)} % de tu ingreso (promedio de ${avg.months} ${avg.months === 1 ? 'mes' : 'meses'})` : 'Aún no hay ingresos registrados',
-    tip: 'Apunta a ahorrar al menos 20 % de lo que ganas.',
+    detail: avg.income > 0 ? `${Math.round(rate * 100)}% de tu ingreso (promedio de ${avg.months} ${avg.months === 1 ? 'mes' : 'meses'})` : 'Aún no hay ingresos registrados',
+    tip: 'Apunta a ahorrar al menos 20% de lo que ganas.',
   })
-  const months = avg.needs > 0 ? w.savings / avg.needs : avg.expense > 0 ? w.savings / avg.expense : 0
+  const months = avg.needs > 0 ? w.reserves / avg.needs : avg.expense > 0 ? w.reserves / avg.expense : 0
   parts.push({
     key: 'emergency',
     label: 'Fondo de emergencia',
@@ -276,8 +276,8 @@ export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): H
     label: 'Uso de crédito',
     score: w.credit.limit === 0 ? 1 : util <= 0.1 ? 1 : util <= 0.3 ? 0.8 : util <= 0.5 ? 0.5 : 0.2,
     weight: 15,
-    detail: w.credit.limit > 0 ? `Usas ${Math.round(util * 100)} % de tu línea de crédito` : 'Sin tarjetas con límite registrado',
-    tip: 'Mantén el uso de tus tarjetas por debajo del 30 % de su límite.',
+    detail: w.credit.limit > 0 ? `Usas ${Math.round(util * 100)}% de tu línea de crédito` : 'Sin tarjetas con límite registrado',
+    tip: 'Mantén el uso de tus tarjetas por debajo del 30% de su límite.',
   })
   const budgeted = lines.filter((l) => l.budget > 0)
   const within = budgeted.filter((l) => l.pace !== 'over').length
@@ -305,8 +305,8 @@ export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): H
     label: 'Carga de deuda',
     score: minPay === 0 ? 1 : dti < 0.15 ? 1 : dti < 0.36 ? 0.6 : 0.2,
     weight: 10,
-    detail: minPay === 0 ? 'Sin pagos mínimos registrados' : `Tus pagos mínimos son ${Math.round(dti * 100)} % de tu ingreso`,
-    tip: 'Que tus pagos de deuda no pasen del 36 % de tu ingreso.',
+    detail: minPay === 0 ? 'Sin pagos mínimos registrados' : `Tus pagos mínimos son ${Math.round(dti * 100)}% de tu ingreso`,
+    tip: 'Que tus pagos de deuda no pasen del 36% de tu ingreso.',
   })
   const score = Math.round(parts.reduce((s, p) => s + p.score * p.weight, 0))
   const label = score >= 80 ? 'Excelente' : score >= 60 ? 'Bien' : score >= 40 ? 'Mejorable' : 'Necesita atención'

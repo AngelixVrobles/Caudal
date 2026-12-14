@@ -96,14 +96,14 @@
   --c-divider: #ececf0;
   --c-ink: #191c1f;
   --c-mute: #505a63;
-  --c-faint: #6b747c;
+  --c-faint: #5f6870;
   --c-pill: #191c1f;
   --c-on-pill: #ffffff;
   --c-link: #3150e0;
   --c-focus: #3d5cf5;
-  --c-pos: #007a5a;
+  --c-pos: #007052;
   --c-neg: #c8202f;
-  --c-warn: #a65400;
+  --c-warn: #9a4e00;
   --c-s1: #3d5cf5;
   --c-s2: #c96b00;
   --c-s3: #00a87e;
@@ -122,8 +122,10 @@
     min-width: 0;
   }
   html {
+    /* focused or scrolled-to elements stay clear of the sticky top bar and tab bar */
+    scroll-padding-top: calc(var(--topbar, 0px) + 48px);
+    scroll-padding-bottom: calc(var(--tabbar, 0px) + 12px);
     -webkit-text-size-adjust: 100%;
-    scroll-padding-top: 80px;
   }
   body {
     margin: 0;
@@ -149,6 +151,17 @@
   summary,
   label[for] {
     cursor: pointer;
+  }
+  a,
+  button,
+  [role="button"],
+  input,
+  select,
+  textarea,
+  label[for],
+  summary {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
   button:disabled {
     cursor: not-allowed;
@@ -329,9 +342,17 @@
     outline: none;
     border-color: var(--c-focus);
   }
-  .input:focus-visible {
+  .input:focus-visible,
+  .input:has(:focus-visible) {
     outline: 2px solid color-mix(in oklab, var(--c-focus) 45%, transparent);
     outline-offset: 1px;
+  }
+  .input:focus-within {
+    border-color: var(--c-focus);
+  }
+  select.input option {
+    background-color: var(--c-surface);
+    color: var(--c-ink);
   }
   select.input {
     appearance: none;
@@ -444,6 +465,33 @@
     background: color-mix(in oklab, #3d5cf5 22%, transparent);
     color: var(--c-link);
   }
+  /* On light tints, status text needs a deeper step to keep 4.5:1 */
+  :root[data-mode="light"] .badge-pos {
+    color: #00573f;
+  }
+  :root[data-mode="light"] .badge-warn {
+    color: #7a3e00;
+  }
+  :root[data-mode="light"] .badge-brand {
+    color: #2440c4;
+  }
+  :root[data-mode="light"] .badge-neg,
+  :root[data-mode="light"] .btn-danger {
+    color: #a3121f;
+  }
+  .hm-cell {
+    color: var(--c-mute);
+  }
+  .hm-cell[data-l="4"],
+  .hm-cell[data-l="5"] {
+    color: #fff;
+  }
+  :root[data-mode="light"] .hm-cell {
+    color: var(--c-ink);
+  }
+  :root[data-mode="light"] .hm-cell[data-l="5"] {
+    color: #fff;
+  }
   .skeleton {
     background: linear-gradient(90deg, var(--c-surface) 0%, var(--c-raised) 50%, var(--c-surface) 100%);
     background-size: 200% 100%;
@@ -548,6 +596,24 @@ dialog.sheet::backdrop {
     background-position: -100% 0;
   }
 }
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-8px);
+  }
+  40% {
+    transform: translateX(8px);
+  }
+  60% {
+    transform: translateX(-5px);
+  }
+  80% {
+    transform: translateX(5px);
+  }
+}
 @keyframes pulse-ring {
   0% {
     box-shadow: 0 0 0 0 color-mix(in oklab, var(--c-neg) 55%, transparent);
@@ -593,4 +659,48 @@ dialog.sheet::backdrop {
   .btn {
     border: 1px solid CanvasText;
   }
+}
+
+/* App shell: heights the screens use to keep sticky parts clear of the bars. */
+:root {
+  --topbar: calc(56px + env(safe-area-inset-top));
+  --tabbar: calc(64px + env(safe-area-inset-bottom));
+}
+@media (min-width: 1024px) {
+  :root {
+    --topbar: 0px;
+    --tabbar: 0px;
+  }
+}
+.skip-link {
+  position: fixed;
+  left: 12px;
+  top: 12px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 9999px;
+  background: var(--c-pill);
+  color: var(--c-on-pill);
+  font-weight: 600;
+  transform: translateY(-200%);
+}
+.skip-link:focus {
+  transform: none;
+}
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 360px;
+}
+.kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--c-line);
+  color: var(--c-faint);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
 }

@@ -1,0 +1,202 @@
+import { useId, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, Eye, EyeOff, FileSpreadsheet, Keyboard, Landmark, Moon, Plus, Repeat, Search, Sun, Target, Zap } from 'lucide-react'
+import type { Tx } from '../data/types'
+import { store, useData, useSettings } from '../data/store'
+import { go, openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
+import { NAV } from '../app/nav'
+import { resolveMode } from '../app/theme'
+import { Sheet } from '../ui/Sheet'
+import { toast } from '../ui/toast'
+import { useMoney } from '../ui/Money'
+import { fmtRelDay } from '../lib/dates'
+import { norm, uid } from '../lib/text'
+import { parseMany } from '../engine/parse'
+
+interface Item {
+  id: string
+  group: string
+  label: string
+  hint?: string
+  icon: ReactNode
+  run: () => void
+  keywords?: string
+}
+
+const ic = (C: typeof Search) => <C size={18} aria-hidden="true" />
+
+export function Palette({ onClose }: { onClose: () => void }) {
+  const data = useData()
+  const s = useSettings()
+  const { ctx, today } = useDerived()
+  const { privacy } = useUI()
+  const money = useMoney()
+  const fid = useId()
+  const [q, setQ] = useState('')
+  const [active, setActive] = useState(0)
+  const listRef = useRef<HTMLUListElement>(null)
+
+  const nq = norm(q)
+  const items: Item[] = []
+
+  // 1. Natural-language quick add: "85 tacos ayer".
+  const parsed = /\d/.test(q) ? parseMany(q, data, today).filter((p) => p.amount && p.accountId) : []
+  if (parsed.length && data.accounts.length) {
+    const label =
+      parsed.length === 1
+        ? `${parsed[0].type === 'income' ? 'Ingreso' : parsed[0].type === 'transfer' ? 'Transferencia' : 'Gasto'} de ${money(parsed[0].amount ?? 0)} · ${parsed[0].payee || 'sin concepto'}`
+        : `Agregar ${parsed.length} movimientos`
+    const hint = parsed
+      .map((p) => [p.type !== 'transfer' ? (ctx.cat.get(p.categoryId ?? '')?.name ?? 'Sin categoría') : null, ctx.acc.get(p.accountId ?? '')?.name, fmtRelDay(p.date, s.locale, today)].filter(Boolean).join(' · '))
+      .join('  |  ')
+    items.push({
+      id: 'quick-add',
+      group: 'Agregar al instante',
+      label,
+      hint,
+      icon: ic(Zap),
+      run: () => {
+        const now = Date.now()
+        const txs: Tx[] = parsed.map((p, i) => {
+          const t: Tx = { id: uid(), date: p.date, amount: p.amount as number, type: p.type, accountId: p.accountId as string, payee: p.payee || 'Movimiento', source: 'quick', createdAt: now + i }
+          if (p.type === 'transfer') {
+            if (p.toAccountId) t.toAccountId = p.toAccountId
+          } else if (p.categoryId) t.categoryId = p.categoryId
+          if (p.tags.length) t.tags = p.tags
+          return t
+        })
+        if (txs.some((t) => t.type === 'transfer' && !t.toAccountId)) {
+          openSheet({ kind: 'capture', text: q })
+          return
+        }
+        store.bulk({ txs })
+        toast(txs.length === 1 ? 'Movimiento guardado' : `${txs.length} movimientos guardados`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: txs }) } })
+        onClose()
+      },
+    })
+    items.push({ id: 'quick-review', group: 'Agregar al instante', label: 'Revisar antes de guardar', icon: ic(CornerDownLeft), run: () => openSheet({ kind: 'capture', text: q }) })
+  }
+
+  // 2. Actions.
+  const mode = resolveMode(s.theme)
+  const actions: Item[] = [
+    { id: 'a-new', group: 'Acciones', label: 'Agregar movimiento', hint: 'N', icon: ic(Plus), run: () => openSheet({ kind: 'capture' }), keywords: 'nuevo gasto ingreso capturar' },
+    { id: 'a-photo', group: 'Acciones', label: 'Escanear ticket', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura' },
+    { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => openSheet({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },
+    { id: 'a-transfer', group: 'Acciones', label: 'Transferencia entre cuentas', icon: ic(ArrowLeftRight), run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), keywords: 'mover pasar dinero' },
+    { id: 'a-sim', group: 'Acciones', label: '¿Me alcanza?', hint: 'Simular una compra', icon: ic(Calculator), run: () => openSheet({ kind: 'simulate' }), keywords: 'simular comprar meses sin intereses credito' },
+    { id: 'a-csv', group: 'Acciones', label: 'Importar CSV del banco', icon: ic(FileSpreadsheet), run: () => openSheet({ kind: 'csv' }), keywords: 'excel archivo' },
+    { id: 'a-goal', group: 'Acciones', label: 'Nueva meta de ahorro', icon: ic(Target), run: () => openSheet({ kind: 'goal' }), keywords: 'ahorrar objetivo' },
+    { id: 'a-acc', group: 'Acciones', label: 'Nueva cuenta', icon: ic(Landmark), run: () => openSheet({ kind: 'account' }), keywords: 'banco tarjeta efectivo' },
+    { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => openSheet({ kind: 'recurring' }), keywords: 'recurrente netflix renta' },
+    { id: 'a-priv', group: 'Acciones', label: privacy ? 'Mostrar montos' : 'Ocultar montos', hint: 'P', icon: privacy ? ic(Eye) : ic(EyeOff), run: () => (togglePrivacy(), onClose()), keywords: 'privacidad modo privado' },
+    {
+      id: 'a-theme',
+      group: 'Acciones',
+      label: mode === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro',
+      icon: mode === 'dark' ? ic(Sun) : ic(Moon),
+      run: () => {
+        if (data.settings) store.saveSettings({ ...data.settings, theme: mode === 'dark' ? 'light' : 'dark' })
+        onClose()
+      },
+      keywords: 'apariencia modo oscuro claro',
+    },
+    { id: 'a-keys', group: 'Acciones', label: 'Atajos de teclado', hint: '?', icon: ic(Keyboard), run: () => openSheet({ kind: 'shortcuts' }) },
+  ]
+  const nav: Item[] = NAV.map((n) => ({ id: `n-${n.id}`, group: 'Ir a', label: n.label, hint: `G ${n.key.toUpperCase()}`, icon: <n.icon size={18} aria-hidden="true" />, run: () => (go(n.id), onClose()), keywords: n.hint }))
+  const match = (i: Item) => !nq || norm(`${i.label} ${i.keywords ?? ''}`).includes(nq)
+  items.push(...actions.filter(match).slice(0, nq ? 6 : 4), ...nav.filter(match).slice(0, nq ? 6 : 10))
+
+  // 3. Transactions.
+  if (nq.length >= 2 && !parsed.length) {
+    const hits: Tx[] = []
+    for (const t of data.txs) {
+      if (norm(`${t.payee} ${t.note ?? ''} ${(t.tags ?? []).join(' ')}`).includes(nq)) hits.push(t)
+      if (hits.length >= 6) break
+    }
+    for (const t of hits)
+      items.push({
+        id: `t-${t.id}`,
+        group: 'Movimientos',
+        label: `${t.payee} · ${money(t.type === 'expense' ? -t.amount : t.amount, { currency: ctx.acc.get(t.accountId)?.currency })}`,
+        hint: fmtRelDay(t.date, s.locale, today),
+        icon: ic(Search),
+        run: () => openSheet({ kind: 'tx', tx: t }),
+      })
+  }
+
+  const cur = Math.min(active, Math.max(0, items.length - 1))
+  const pick = (i: Item | undefined) => i?.run()
+  const scrollTo = (i: number) => listRef.current?.querySelector(`#${CSS.escape(`${fid}-o${i}`)}`)?.scrollIntoView({ block: 'nearest' })
+
+  const heads = items.map((it, i) => (i === 0 || items[i - 1].group !== it.group ? it.group : ''))
+  return (
+    <Sheet open onClose={onClose} title="Buscar o agregar" subtitle="Escribe «85 tacos ayer» para guardar al instante.">
+      <div className="input mb-3 flex items-center gap-2">
+        <Search size={18} className="shrink-0 text-faint" aria-hidden="true" />
+        <input
+          className="min-w-0 flex-1 bg-transparent text-[17px] outline-none"
+          autoFocus
+          role="combobox"
+          aria-expanded={items.length > 0}
+          aria-controls={`${fid}-list`}
+          aria-activedescendant={items.length ? `${fid}-o${cur}` : undefined}
+          aria-autocomplete="list"
+          aria-label="Buscar o agregar"
+          placeholder="Busca o escribe un gasto…"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value)
+            setActive(0)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              const n = Math.min(items.length - 1, cur + 1)
+              setActive(n)
+              scrollTo(n)
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              const n = Math.max(0, cur - 1)
+              setActive(n)
+              scrollTo(n)
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              pick(items[cur])
+            }
+          }}
+        />
+      </div>
+      <ul ref={listRef} id={`${fid}-list`} role="listbox" aria-label="Resultados" className="flex flex-col">
+        {items.map((it, i) => {
+          const head = heads[i]
+          return (
+            <li key={it.id} role="presentation">
+              {head ? (
+                <div className="eyebrow px-3 pt-3 pb-1.5" role="presentation">
+                  {head}
+                </div>
+              ) : null}
+              <div
+                id={`${fid}-o${i}`}
+                role="option"
+                aria-selected={i === cur}
+                tabIndex={-1}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => pick(it)}
+                className={`flex min-h-[48px] cursor-pointer items-center gap-3 rounded-[12px] px-3 py-2 ${i === cur ? 'bg-raised' : ''}`}
+              >
+                <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${it.id === 'quick-add' ? 'bg-brand text-white' : 'bg-raised text-mute'}`}>{it.icon}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{it.label}</span>
+                  {it.hint && it.group !== 'Ir a' && it.group !== 'Acciones' ? <span className="block truncate text-[13px] text-mute">{it.hint}</span> : null}
+                </span>
+                {it.hint && (it.group === 'Ir a' || it.group === 'Acciones') ? <kbd className="hidden rounded-[6px] bg-raised px-1.5 py-0.5 text-[12px] text-mute sm:inline">{it.hint}</kbd> : null}
+              </div>
+            </li>
+          )
+        })}
+        {!items.length ? <li className="px-3 py-6 text-center text-sm text-mute">Sin resultados para «{q}».</li> : null}
+      </ul>
+    </Sheet>
+  )
+}
