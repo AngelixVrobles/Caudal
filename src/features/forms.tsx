@@ -142,7 +142,7 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
           </div>
         ) : null}
         <Field label="Nombre" htmlFor={`${fid}-n`} error={nameErr}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. BBVA débito, Efectivo, Nu…" maxLength={40} autoFocus={!account} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Popular débito, Efectivo, Qik…" maxLength={40} autoFocus={!account} />
         </Field>
         <fieldset>
           <legend className="label">Tipo</legend>
@@ -181,8 +181,8 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
                 <AmountInput id={`${fid}-l`} value={creditLimit} onChange={setCreditLimit} currency={currency} />
               </Field>
             ) : null}
-            <Field label="Tasa anual (%)" htmlFor={`${fid}-apr`} hint="Busca «CAT» o «tasa de interés» en tu estado de cuenta.">
-              <input id={`${fid}-apr`} className="input num" inputMode="decimal" value={apr} onChange={(e) => setApr(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Ej. 45" />
+            <Field label="Tasa anual (%)" htmlFor={`${fid}-apr`} hint="Aparece como «tasa de interés anual» en tu estado de cuenta.">
+              <input id={`${fid}-apr`} className="input num" inputMode="decimal" value={apr} onChange={(e) => setApr(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Ej. 60" />
             </Field>
             <Field label="Pago mínimo" htmlFor={`${fid}-min`}>
               <AmountInput id={`${fid}-min`} value={minPayment} onChange={setMinPayment} currency={currency} />
@@ -372,7 +372,7 @@ export function GoalSheet({ goal, onClose }: { goal?: Goal; onClose: () => void 
           </div>
         </fieldset>
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Viaje a Oaxaca…" maxLength={48} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Viaje a Samaná…" maxLength={48} />
         </Field>
         <Field
           label="Meta"
@@ -603,7 +603,7 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
           ]}
         />
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, renta, luz'} maxLength={48} autoFocus={!rec && !draft} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, alquiler, luz'} maxLength={48} autoFocus={!rec && !draft} />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? errs.amount : undefined} hint={monthlyEq && freq !== 'monthly' ? `≈ ${money(monthlyEq)} al mes` : undefined}>

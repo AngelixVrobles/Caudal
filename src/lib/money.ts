@@ -6,9 +6,10 @@ export interface CurrencyMeta {
 }
 
 export const CURRENCIES: CurrencyMeta[] = [
-  { code: 'MXN', name: 'Peso mexicano' },
+  { code: 'DOP', name: 'Peso dominicano' },
   { code: 'USD', name: 'Dólar estadounidense' },
   { code: 'EUR', name: 'Euro' },
+  { code: 'MXN', name: 'Peso mexicano' },
   { code: 'COP', name: 'Peso colombiano' },
   { code: 'ARS', name: 'Peso argentino' },
   { code: 'CLP', name: 'Peso chileno' },
@@ -18,7 +19,6 @@ export const CURRENCIES: CurrencyMeta[] = [
   { code: 'PYG', name: 'Guaraní' },
   { code: 'GTQ', name: 'Quetzal' },
   { code: 'CRC', name: 'Colón costarricense' },
-  { code: 'DOP', name: 'Peso dominicano' },
   { code: 'HNL', name: 'Lempira' },
   { code: 'NIO', name: 'Córdoba' },
   { code: 'PAB', name: 'Balboa' },
@@ -38,7 +38,7 @@ function nf(locale: string, opts: Intl.NumberFormatOptions): Intl.NumberFormat {
     try {
       f = new Intl.NumberFormat(locale, opts)
     } catch {
-      f = new Intl.NumberFormat('es-MX', { ...opts, currency: opts.currency ? 'USD' : undefined })
+      f = new Intl.NumberFormat('es-DO', { ...opts, currency: opts.currency ? 'USD' : undefined })
     }
     fmtCache.set(key, f)
   }

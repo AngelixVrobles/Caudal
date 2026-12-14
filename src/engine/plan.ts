@@ -63,7 +63,8 @@ export function payoff(debts: DebtIn[], extra: number, strategy: 'avalanche' | '
 
 // --- Purchase simulator -------------------------------------------------------------
 
-export type PayMode = 'cash' | 'msi' | 'credit'
+/** De contado, en cuotas sin intereses, o a crédito con tasa anual. */
+export type PayMode = 'cash' | 'installments' | 'credit'
 
 export interface SimInput {
   price: number
@@ -91,7 +92,7 @@ export function simulate(ctx: Ctx, sts: SafeToSpend, fc: Forecast, w: Worth, inp
   const n = input.mode === 'cash' ? 1 : Math.max(1, input.months)
   let monthly = input.price
   let totalCost = input.price
-  if (input.mode === 'msi') {
+  if (input.mode === 'installments') {
     monthly = Math.ceil(input.price / n)
   } else if (input.mode === 'credit') {
     const r = input.apr / 100 / 12

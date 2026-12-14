@@ -3,7 +3,7 @@ import { ArrowLeft, Bell, Camera, Lock, Wallet } from 'lucide-react'
 import type { Account, AccountType, BudgetMethod, Freq, Recurring } from '../data/types'
 import { store } from '../data/store'
 import { useToday } from '../app/state'
-import { accountTypeInfo, defaultCategories, defaultSettings, FREQ_LABEL, localeGuess, METHODS } from '../data/defaults'
+import { accountTypeInfo, defaultCategories, defaultSettings, FREQ_LABEL, HOME, localeGuess, METHODS, REGIONS } from '../data/defaults'
 import { buildDemo } from '../data/demo'
 import { CURRENCIES } from '../lib/money'
 import { addDays, daysInMonth, parseISO, toISO, type ISODate } from '../lib/dates'
@@ -11,27 +11,6 @@ import { uid } from '../lib/text'
 import { AmountInput, Field } from '../ui/Field'
 import { Logo } from '../ui/Logo'
 import { Tile } from '../ui/bits'
-
-export const REGIONS: { locale: string; label: string; currency: string }[] = [
-  { locale: 'es-MX', label: 'México', currency: 'MXN' },
-  { locale: 'es-CO', label: 'Colombia', currency: 'COP' },
-  { locale: 'es-AR', label: 'Argentina', currency: 'ARS' },
-  { locale: 'es-CL', label: 'Chile', currency: 'CLP' },
-  { locale: 'es-PE', label: 'Perú', currency: 'PEN' },
-  { locale: 'es-ES', label: 'España', currency: 'EUR' },
-  { locale: 'es-US', label: 'Estados Unidos', currency: 'USD' },
-  { locale: 'es-UY', label: 'Uruguay', currency: 'UYU' },
-  { locale: 'es-EC', label: 'Ecuador', currency: 'USD' },
-  { locale: 'es-GT', label: 'Guatemala', currency: 'GTQ' },
-  { locale: 'es-CR', label: 'Costa Rica', currency: 'CRC' },
-  { locale: 'es-DO', label: 'República Dominicana', currency: 'DOP' },
-  { locale: 'es-BO', label: 'Bolivia', currency: 'BOB' },
-  { locale: 'es-PY', label: 'Paraguay', currency: 'PYG' },
-  { locale: 'es-PA', label: 'Panamá', currency: 'PAB' },
-  { locale: 'es-HN', label: 'Honduras', currency: 'HNL' },
-  { locale: 'es-NI', label: 'Nicaragua', currency: 'NIO' },
-  { locale: 'es-VE', label: 'Venezuela', currency: 'VES' },
-]
 
 const ACC_CHOICES: AccountType[] = ['checking', 'cash', 'credit', 'savings', 'wallet']
 
@@ -46,7 +25,7 @@ function nextPayday(today: ISODate): ISODate {
 
 const FEATURES = [
   { icon: Wallet, title: 'Cuánto puedes gastar hoy', body: 'Un número claro que ya descuenta tus pagos fijos y tu ahorro.' },
-  { icon: Camera, title: 'Captura en segundos', body: 'Escribe «85 tacos», dicta o toma foto del ticket.' },
+  { icon: Camera, title: 'Captura en segundos', body: 'Escribe «350 colmado», dicta o tómale foto a la factura.' },
   { icon: Bell, title: 'Sin sorpresas', body: 'Suscripciones, alzas de precio y pagos que vienen, con aviso.' },
   { icon: Lock, title: 'Tus datos son tuyos', body: 'Privados para ti, con modo privado y bloqueo con PIN.' },
 ]
@@ -57,7 +36,7 @@ export function Onboarding() {
   const guess = localeGuess()
   const [step, setStep] = useState(0)
   const [name, setName] = useState('')
-  const [locale, setLocale] = useState(REGIONS.some((r) => r.locale === guess.locale) ? guess.locale : 'es-MX')
+  const [locale, setLocale] = useState(REGIONS.some((r) => r.locale === guess.locale) ? guess.locale : HOME.locale)
   const [currency, setCurrency] = useState(guess.currency)
   const [method, setMethod] = useState<BudgetMethod>('flex')
   const [accType, setAccType] = useState<AccountType>('checking')
@@ -268,7 +247,7 @@ export function Onboarding() {
                   </div>
                 </fieldset>
                 <Field label="Nombre" htmlFor={`${fid}-an`}>
-                  <input id={`${fid}-an`} className="input" value={accName} onChange={(e) => setAccName(e.target.value)} maxLength={40} placeholder="Ej. BBVA, Nu, Efectivo…" />
+                  <input id={`${fid}-an`} className="input" value={accName} onChange={(e) => setAccName(e.target.value)} maxLength={40} placeholder="Ej. Popular, BHD, Efectivo…" />
                 </Field>
                 <Field label={accType === 'credit' ? '¿Cuánto debes hoy?' : '¿Cuánto tienes hoy?'} htmlFor={`${fid}-bal`} hint="Mira tu app del banco. Si no lo sabes, déjalo en cero y lo ajustas luego.">
                   <AmountInput id={`${fid}-bal`} value={balance} onChange={setBalance} currency={currency} large />
@@ -299,7 +278,7 @@ export function Onboarding() {
                 </div>
                 <div className="flex items-start gap-3 rounded-[20px] bg-surface p-4 text-sm text-mute">
                   <Tile icon="Lightbulb" color="yellow" size={32} />
-                  <p>Después puedes agregar tus pagos fijos (renta, luz, internet) y suscripciones para que «Disponible hoy» sea exacto.</p>
+                  <p>Después puedes agregar tus pagos fijos (alquiler, luz, internet) y suscripciones para que «Disponible hoy» sea exacto.</p>
                 </div>
               </div>
             </>

@@ -145,7 +145,7 @@ export function Movimientos() {
           </label>
           <div className="input flex flex-1 items-center gap-2">
             <Search size={18} className="shrink-0 text-faint" aria-hidden="true" />
-            <input id={`${fid}-q`} type="search" className="min-w-0 flex-1 text-ellipsis bg-transparent outline-none" placeholder="Ej. tacos, #viaje o 250…" value={q} onChange={(e) => (setQ(e.target.value), setLimit(PAGE))} />
+            <input id={`${fid}-q`} type="search" className="min-w-0 flex-1 text-ellipsis bg-transparent outline-none" placeholder="Ej. colmado, #viaje o 250…" value={q} onChange={(e) => (setQ(e.target.value), setLimit(PAGE))} />
           </div>
           <div className="flex items-center gap-1 self-start sm:self-auto" role="group" aria-label="Periodo">
             <button type="button" className="icon-btn" onClick={() => shift(-1)} aria-label="Periodo anterior">
@@ -272,7 +272,7 @@ export function Movimientos() {
               )}
             </Empty>
           ) : (
-            <Empty icon="Receipt" title="Aún no hay movimientos" body="Agrégalos uno por uno, dictando, con foto del ticket o importando el CSV de tu banco.">
+            <Empty icon="Receipt" title="Aún no hay movimientos" body="Agrégalos uno por uno, dictando, con foto de la factura o importando el CSV de tu banco.">
               <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'capture' })}>
                 <Plus size={16} aria-hidden="true" /> Agregar
               </button>

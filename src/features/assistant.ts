@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { ChatTurn, SampleTool } from '../app/platform'
 import type { AppData, Tx } from '../data/types'
 import { store } from '../data/store'
+import { HOME, REGIONS } from '../data/defaults'
 import { derivedFor } from '../app/state'
 import { addDays, isISODate, periodFor, todayISO, type ISODate } from '../lib/dates'
 import { fmtMoney } from '../lib/money'
@@ -118,6 +119,7 @@ function context(): { text: string } {
   const today = todayISO()
   const d = derivedFor(data, s, today)
   const m = (c: number) => fmtMoney(c, s.baseCurrency, s.locale)
+  const country = REGIONS.find((r) => r.locale === s.locale)?.label
   const top = [...d.cur.byCat.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
@@ -129,7 +131,7 @@ function context(): { text: string } {
     .map((u) => `${u.r.name} ${m(u.r.amount)} el ${u.date}`)
     .join('; ')
   const lines = [
-    `Hoy es ${today}. Moneda principal: ${s.baseCurrency}. Formato regional: ${s.locale}.${s.name ? ` La persona se llama ${s.name}.` : ''}`,
+    `Hoy es ${today}.${country ? ` País: ${country}.` : ''} Moneda principal: ${s.baseCurrency}. Formato regional: ${s.locale}.${s.name ? ` La persona se llama ${s.name}.` : ''}`,
     `Periodo actual: ${d.ctx.period.start} a ${d.ctx.period.end}. Método de presupuesto: ${s.method}.`,
     `Disponible para gastar hoy: ${m(d.sts.today)} (≈ ${m(d.sts.perDay)} por día, ${d.sts.daysLeft} días restantes, ${m(d.sts.leftPeriod)} libres en el periodo).`,
     `Dinero en cuentas de uso diario: ${m(d.worth.liquid)}. Ahorro e inversión: ${m(d.worth.saved)}. Reservas de efectivo (débito, efectivo y ahorro): ${m(d.worth.reserves)}. Deudas: ${m(d.worth.debts)}. Patrimonio neto: ${m(d.worth.net)}.`,
@@ -280,10 +282,10 @@ function makeTools(botId: string): SampleTool[] {
     },
     {
       name: 'simular_compra',
-      description: 'Evalúa si una compra cabe en el plan: de contado, a meses sin intereses (msi) o a crédito con tasa anual.',
+      description: 'Evalúa si una compra cabe en el plan: de contado, en cuotas sin intereses o a crédito con tasa anual.',
       inputSchema: {
         type: 'object',
-        properties: { precio: { type: 'number' }, forma: { type: 'string', enum: ['contado', 'msi', 'credito'] }, meses: { type: 'number' }, tasa_anual: { type: 'number' } },
+        properties: { precio: { type: 'number' }, forma: { type: 'string', enum: ['contado', 'cuotas', 'credito'] }, meses: { type: 'number' }, tasa_anual: { type: 'number' } },
         required: ['precio'],
       },
       execute: (i) => {
@@ -291,9 +293,9 @@ function makeTools(botId: string): SampleTool[] {
         const { d } = ctxNow()
         const price = cents(i.precio)
         if (!price || price <= 0) return { error: 'precio inválido' }
-        const mode: PayMode = i.forma === 'msi' ? 'msi' : i.forma === 'credito' ? 'credit' : 'cash'
+        const mode: PayMode = i.forma === 'cuotas' ? 'installments' : i.forma === 'credito' ? 'credit' : 'cash'
         const months = Math.max(1, Math.min(60, Math.round(Number(i.meses) || (mode === 'cash' ? 1 : 12))))
-        const apr = Math.max(0, Math.min(300, Number(i.tasa_anual) || 45))
+        const apr = Math.max(0, Math.min(300, Number(i.tasa_anual) || 60))
         const r = simulate(d.ctx, d.sts, d.fc, d.worth, { price, mode, months, apr })
         addCard({ kind: 'sim', id: uid(8), price, mode, months, result: r })
         return { veredicto: r.verdict, mensualidad: units(r.monthly), costo_total: units(r.totalCost), intereses: units(r.interestCost), queda_en_periodo: units(r.leftAfter), saldo_minimo_30d: units(r.minAfter), razones: r.reasons }
@@ -322,7 +324,7 @@ function makeTools(botId: string): SampleTool[] {
         if (!amount || amount <= 0) return { error: 'monto inválido' }
         const type = i.tipo === 'ingreso' ? 'income' : i.tipo === 'transferencia' ? 'transfer' : 'expense'
         const payee = prettyPayee(str(i.concepto)) || (type === 'transfer' ? 'Transferencia' : type === 'income' ? 'Ingreso' : 'Gasto')
-        const acc = findAcc(data, i.cuenta)?.id ?? defaultAccount(data, today)
+        const acc = findAcc(data, i.cuenta)?.id ?? defaultAccount(data, today, type)
         if (!acc) return { error: 'No hay cuentas. Pide a la persona que cree una en Cuentas.' }
         const date: ISODate = isISODate(i.fecha) && i.fecha <= addDays(today, 1) ? i.fecha : today
         const tx: Tx = { id: uid(), date, amount, type, accountId: acc, payee, source: 'ai', createdAt: Date.now() }
@@ -427,5 +429,5 @@ export async function send(text: string) {
 
 export const fmtCardMoney = (c: number) => {
   const s = store.data.settings
-  return fmtMoney(c, s?.baseCurrency ?? 'MXN', s?.locale ?? 'es-MX')
+  return fmtMoney(c, s?.baseCurrency ?? HOME.currency, s?.locale ?? HOME.locale)
 }

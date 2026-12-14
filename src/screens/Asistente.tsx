@@ -18,7 +18,7 @@ import type { Budget } from '../data/types'
 
 // --- plain-text rendering: paragraphs, "- " lists and **bold**, never markup ----------------------
 
-const MONEY_RE = /([-−+]?\s?(?:[A-Z]{1,3})?[$€£]\s?\d[\d.,]*\d|[-−+]?\d[\d.,]*\s?(?:MXN|USD|EUR|COP|ARS|CLP|PEN|GBP|BRL)\b)/g
+const MONEY_RE = /([-−+]?\s?(?:[A-Z]{1,3})?[$€£]\s?\d[\d.,]*\d|[-−+]?\d[\d.,]*\s?(?:DOP|USD|EUR|MXN|COP|ARS|CLP|PEN|GBP|BRL)\b)/g
 
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = []
@@ -42,7 +42,7 @@ function inline(text: string, key: string): ReactNode[] {
 
 const BULLET = /^([-•*]|\d+[.)])\s+/
 
-/** One block can mix a lead-in line and a list ("Lo que más pesa:\n- Renta…"): split it into runs. */
+/** One block can mix a lead-in line and a list ("Lo que más pesa:\n- Alquiler…"): split it into runs. */
 function runs(lines: string[]): { list: boolean; lines: string[] }[] {
   const out: { list: boolean; lines: string[] }[] = []
   for (const l of lines) {
@@ -116,7 +116,7 @@ function TxProposal({ msgId, c }: { msgId: string; c: TxCard }) {
       <div className="flex items-center gap-3">
         <Tile icon={t.type === 'transfer' ? 'Repeat' : (cat?.icon ?? 'CircleDashed')} color={t.type === 'transfer' ? 'gray' : cat?.color} size={40} />
         <div className="min-w-0 flex-1">
-          <div className="truncate font-semibold">{t.payee}</div>
+          <div className="line-clamp-2 wrap-break-word font-semibold">{t.payee}</div>
           <div className="truncate text-[13px] text-mute">
             {kind} · {t.type === 'transfer' ? `${acc?.name ?? '—'} → ${to?.name ?? '—'}` : `${cat?.name ?? 'Sin categoría'} · ${acc?.name ?? '—'}`} · {fmtRelDay(t.date, ctx.s.locale, today)}
           </div>
@@ -234,7 +234,7 @@ function SimProposal({ c }: { c: SimCard }) {
   const V = r.verdict === 'yes' ? CircleCheck : r.verdict === 'tight' ? TriangleAlert : CircleX
   const tone = r.verdict === 'yes' ? 'text-pos' : r.verdict === 'tight' ? 'text-warn' : 'text-neg'
   const label = r.verdict === 'yes' ? 'Sí te alcanza' : r.verdict === 'tight' ? 'Te alcanza, pero justo' : 'Mejor no por ahora'
-  const how = c.mode === 'cash' ? 'De contado' : c.mode === 'msi' ? `${c.months} meses sin intereses` : `A crédito, ${c.months} meses`
+  const how = c.mode === 'cash' ? 'De contado' : c.mode === 'installments' ? `${c.months} cuotas sin intereses` : `A crédito, ${c.months} meses`
   return (
     <div className="card-tight">
       <div className="flex items-center gap-3">

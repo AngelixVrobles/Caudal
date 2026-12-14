@@ -154,7 +154,7 @@ export function Deudas() {
                       <li key={o.id} className="flex items-center gap-3 rounded-[12px] bg-raised p-3">
                         <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface text-[13px] font-semibold">{i + 1}</span>
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{o.name}</span>
+                          <span className="line-clamp-2 wrap-break-word font-medium">{o.name}</span>
                           <span className="block text-[13px] text-mute">
                             Liquidada en {fmtMonth(addMonths(today, o.month), loc, true).toLowerCase()}
                             {d?.apr ? ` · ${fmtNumber(d.apr, loc, 1)}% anual` : ''}
@@ -188,7 +188,7 @@ export function Deudas() {
                         <button type="button" className="row-btn" onClick={() => acc && openSheet({ kind: 'account', account: acc })}>
                           <Tile icon={d.icon} color={d.color} />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium">{d.name}</span>
+                            <span className="line-clamp-2 wrap-break-word font-medium">{d.name}</span>
                             <span className="block text-[13px] text-mute">
                               {d.noApr ? 'Tasa sin capturar' : `${fmtNumber(d.apr, loc, 1)}% anual`} · mínimo <Money cents={d.min} />
                               {d.assumedMin ? ' (estimado)' : ''}
