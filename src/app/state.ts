@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Account, AppData, Category, Goal, Recurring, Settings, Tx } from '../data/types'
 import { useData, useSettings } from '../data/store'
 import { todayISO, type ISODate } from '../lib/dates'
@@ -22,6 +22,7 @@ window.addEventListener('hashchange', () => {
   if (r !== route) {
     route = r
     for (const f of routeSubs) f()
+    window.scrollTo({ top: 0 })
   }
 })
 
@@ -73,10 +74,12 @@ export interface TxFilter {
 interface UIState {
   sheet: SheetState | null
   filter: TxFilter
+  /** Bumped on every filter request so the list screen starts from it. */
+  filterSeq: number
   privacy: boolean
 }
 
-let ui: UIState = { sheet: null, filter: {}, privacy: readPrivacy() }
+let ui: UIState = { sheet: null, filter: {}, filterSeq: 0, privacy: readPrivacy() }
 const uiSubs = new Set<() => void>()
 function setUI(p: Partial<UIState>) {
   ui = { ...ui, ...p }
@@ -93,9 +96,9 @@ export function useUI(): UIState {
 }
 export const openSheet = (sheet: SheetState) => setUI({ sheet })
 export const closeSheet = () => setUI({ sheet: null })
-export const setFilter = (filter: TxFilter) => setUI({ filter })
+export const setFilter = (filter: TxFilter) => setUI({ filter, filterSeq: ui.filterSeq + 1 })
 export function showTxs(filter: TxFilter) {
-  setUI({ filter })
+  setUI({ filter, filterSeq: ui.filterSeq + 1 })
   go('movimientos')
 }
 
@@ -181,9 +184,18 @@ export function derive(data: AppData, s: Settings, today: ISODate): Derived {
   }
 }
 
+// One derivation per data version, shared by every component that asks for it.
+let memo: { data: AppData; s: Settings; today: ISODate; d: Derived } | null = null
+export function derivedFor(data: AppData, s: Settings, today: ISODate): Derived {
+  if (memo && memo.data === data && memo.s === s && memo.today === today) return memo.d
+  const d = derive(data, s, today)
+  memo = { data, s, today, d }
+  return d
+}
+
 export function useDerived(): Derived {
   const data = useData()
   const s = useSettings()
   const today = useToday()
-  return useMemo(() => derive(data, s, today), [data, s, today])
+  return derivedFor(data, s, today)
 }

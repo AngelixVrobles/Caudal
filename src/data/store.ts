@@ -3,6 +3,7 @@ import { use, errCode, type DB, type UserCap } from '../app/platform'
 import { monthKey } from '../lib/dates'
 import type { Account, AppData, Budget, Category, Goal, ListDoc, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
 import { LIST_DOCS } from './types'
+import { defaultCategories } from './defaults'
 
 // ---------------------------------------------------------------------------
 // Storage layout (per viewer, private): data/users/<uid>/<doc>
@@ -335,7 +336,8 @@ class Store {
     this.data = {
       settings,
       accounts: list<Account>('accounts', decodeObj<Account>).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
-      categories: list<Category>('categories', decodeObj<Category>).sort((a, b) => a.order - b.order),
+      // Until the person edits a category, the starter set lives in memory only (never written on load).
+      categories: (eff.has('categories') ? list<Category>('categories', decodeObj<Category>) : starterCategories()).sort((a, b) => a.order - b.order),
       budgets,
       goals: list<Goal>('goals', decodeGoal).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
       recurring: list<Recurring>('recurring', decodeRecurring).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)),
@@ -436,6 +438,12 @@ class Store {
     const id = kind === 'budgets' ? (item as Budget).categoryId : (item as { id: string }).id
     const prev = this.rawItem(kind, id)
     this.patch(kind, { items: { [id]: withRemovals(prev, item) } })
+  }
+
+  /** Writes the starter categories, once, right before the person's first category edit. */
+  ensureCategories() {
+    if (this.effective.has('categories')) return
+    this.bulk({ lists: defaultCategories().map((c) => ({ kind: 'categories' as const, item: c })) })
   }
 
   remove(kind: ListDoc, id: string) {
@@ -582,6 +590,9 @@ function decodeSettings(v: Json): Settings {
     ai: s.ai !== false,
   }
 }
+
+let starter: Category[] | null = null
+const starterCategories = () => (starter ??= defaultCategories())
 
 export const store = new Store()
 

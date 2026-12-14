@@ -59,35 +59,60 @@ export function balances(ctx: Ctx, upTo: ISODate = '9999-12-31'): Map<string, nu
   return out
 }
 
+export interface CardDue {
+  accountId: string
+  name: string
+  date: ISODate
+  /** What is owed today, in base-currency cents. */
+  amount: number
+}
+
 export interface Worth {
   assets: number
   debts: number
   net: number
   liquid: number
-  savings: number
+  /** Cash-like money (cash, checking, wallet, savings): what an emergency could draw on. */
+  reserves: number
+  /** Balance of savings and investment accounts (not liquid, not debt), as Cuentas groups them. */
+  saved: number
   credit: { used: number; limit: number }
+  /** Card balances that come due from today on (cards with a payment day). */
+  dues: CardDue[]
+}
+
+/** The next time `day` comes round, today included (short months use their last day). */
+export function nextDueDate(today: ISODate, day: number): ISODate {
+  const [y, m] = today.split('-').map(Number)
+  const at = (yy: number, mm: number) => toISO(new Date(yy, mm, Math.min(day, new Date(yy, mm + 1, 0).getDate()), 12))
+  const d = at(y, m - 1)
+  return d >= today ? d : at(y, m)
 }
 
 export function worth(ctx: Ctx, bal: Map<string, number>): Worth {
   let assets = 0
   let debts = 0
   let liquid = 0
-  let savings = 0
+  let reserves = 0
+  let saved = 0
   let used = 0
   let limit = 0
+  const dues: CardDue[] = []
   for (const a of ctx.data.accounts) {
     if (a.archived) continue
     const v = toBase(ctx, bal.get(a.id) ?? 0, a.currency)
+    if (a.type === 'credit' && a.dueDay && v < 0) dues.push({ accountId: a.id, name: a.name, date: nextDueDate(ctx.today, a.dueDay), amount: -v })
     if (v >= 0) assets += v
     else debts += -v
     if (a.liquid && !isDebtType(a.type)) liquid += v
-    if (a.type === 'savings' || a.type === 'cash' || a.type === 'checking' || a.type === 'wallet') savings += Math.max(0, v)
+    if (!a.liquid && !isDebtType(a.type)) saved += v
+    if (a.type === 'savings' || a.type === 'cash' || a.type === 'checking' || a.type === 'wallet') reserves += Math.max(0, v)
     if (a.type === 'credit') {
       used += Math.max(0, -v)
       limit += a.creditLimit ? toBase(ctx, a.creditLimit, a.currency) : 0
     }
   }
-  return { assets, debts, net: assets - debts, liquid, savings, credit: { used, limit } }
+  return { assets, debts, net: assets - debts, liquid, reserves, saved, credit: { used, limit }, dues }
 }
 
 export function netWorthSeries(ctx: Ctx, months = 12): { date: ISODate; value: number }[] {
@@ -304,7 +329,8 @@ export interface PeriodPlan {
   plannedIncome: number
   billsPaid: number
   billsUpcoming: number
-  billsUpcomingFromToday: number
+  /** Unpaid bills due before the next income (or the period's end): what today's cash must cover. */
+  billsBeforeIncome: number
   savingsPlan: number
   savingsDone: number
   flexSpent: number
@@ -317,7 +343,7 @@ export function goalMonthly(g: Goal, today: ISODate): number {
   const saved = goalSaved(g)
   if (!g.targetDate || saved >= g.target) return 0
   const months = Math.max(1, Math.ceil(diffDays(g.targetDate, today) / 30.44))
-  return Math.ceil((g.target - saved) / months)
+  return Math.ceil((g.target - saved) / months / 100) * 100
 }
 
 export const goalSaved = (g: Goal) => g.contributions.reduce((s, c) => s + c.amount, 0)
@@ -343,13 +369,23 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
   }
   let upcomingIncome = 0
   let billsUpcoming = 0
-  let billsUpcomingFromToday = 0
+  let billsBeforeIncome = 0
   let nextIncome: ISODate | null = null
   let hasIncomeRec = false
+  const amountOf = (r: (typeof ctx.data.recurring)[number]) => {
+    const acc = r.accountId ? ctx.acc.get(r.accountId) : undefined
+    return toBase(ctx, r.amount, acc?.currency ?? ctx.s.baseCurrency)
+  }
+  // The next pay day may fall after this period ends (monthly pay on the 1st).
+  for (const r of ctx.data.recurring) {
+    if (!r.active || r.type !== 'income') continue
+    const nx = occurrences(r, addDays(today, 1), addDays(today, 62), 1)[0]
+    if (nx && (!nextIncome || nx < nextIncome)) nextIncome = nx
+  }
+  const horizon = nextIncome && nextIncome <= p.end ? nextIncome : addDays(p.end, 1)
   for (const r of ctx.data.recurring) {
     if (!r.active) continue
-    const acc = r.accountId ? ctx.acc.get(r.accountId) : undefined
-    const amt = toBase(ctx, r.amount, acc?.currency ?? ctx.s.baseCurrency)
+    const amt = amountOf(r)
     const occ = occurrences(r, p.start, p.end)
     // overdue, still unconfirmed items count as upcoming
     const overdue = r.nextDate < p.start ? 1 : 0
@@ -357,11 +393,9 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
     if (r.type === 'income') {
       hasIncomeRec = true
       upcomingIncome += n * amt
-      const nx = occ.find((d) => d > today)
-      if (nx && (!nextIncome || nx < nextIncome)) nextIncome = nx
     } else {
       billsUpcoming += n * amt
-      billsUpcomingFromToday += n * amt
+      billsBeforeIncome += (occ.filter((d) => d < horizon).length + overdue) * amt
     }
   }
   if (!hasIncomeRec && ctx.s.income) upcomingIncome = Math.max(0, ctx.s.income - received)
@@ -378,7 +412,7 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
     plannedIncome: received + upcomingIncome,
     billsPaid,
     billsUpcoming,
-    billsUpcomingFromToday,
+    billsBeforeIncome,
     savingsPlan,
     savingsDone,
     flexSpent,
@@ -401,7 +435,12 @@ export interface SafeToSpend {
   plan: PeriodPlan
   liquid: number
   limitedByCash: boolean
-  status: 'ok' | 'tight' | 'over'
+  /** short: today's cash does not cover the bills due before the next income. */
+  status: 'ok' | 'tight' | 'over' | 'short'
+  /** Cash left after bills due before the next income (only with day-to-day accounts). */
+  cashLeft: number | null
+  /** Card payments due before the next income, counted in cashLeft. */
+  cardsDue: number
 }
 
 export function flexBudgetFor(ctx: Ctx, plan: PeriodPlan, p: Period = ctx.period): { value: number; source: 'flex' | 'budgets' | 'income' | 'none' } {
@@ -439,14 +478,20 @@ export function safeToSpend(ctx: Ctx, w: Worth): SafeToSpend {
     leftStart = fb.value - spentBeforeToday
     perDay = leftStart / daysLeft
   }
-  // Cash check: money in day-to-day accounts must cover bills before the next income.
+  // Cash check: money in day-to-day accounts must cover the bills due before the next income.
+  // Savings for goals usually leave with that income, so they only count when none is coming.
   const hasLiquid = ctx.data.accounts.some((a) => a.liquid && !a.archived)
   let limitedByCash = false
+  let cashLeft: number | null = null
+  let cardsDue = 0
   if (hasLiquid) {
-    const untilIncome = plan.nextIncome ? Math.max(1, diffDays(plan.nextIncome, ctx.today)) : daysLeft
+    const incomeSoon = !!plan.nextIncome && plan.nextIncome <= p.end
+    const days = incomeSoon ? Math.max(1, diffDays(plan.nextIncome as ISODate, ctx.today)) : daysLeft
     const liquidStart = w.liquid + plan.flexSpentToday
-    const cashLeft = liquidStart - plan.billsUpcomingFromToday - Math.max(0, plan.savingsPlan - plan.savingsDone) - ctx.s.buffer
-    const cashPerDay = cashLeft / Math.min(untilIncome, daysLeft)
+    const horizon = incomeSoon ? (plan.nextIncome as ISODate) : addDays(p.end, 1)
+    cardsDue = w.dues.filter((d) => d.date < horizon).reduce((sum, d) => sum + d.amount, 0)
+    cashLeft = Math.round(liquidStart - plan.billsBeforeIncome - cardsDue - (incomeSoon ? 0 : Math.max(0, plan.savingsPlan - plan.savingsDone)) - ctx.s.buffer)
+    const cashPerDay = cashLeft / days
     if (basis === 'none') {
       basis = 'cash'
       perDay = cashPerDay
@@ -456,10 +501,12 @@ export function safeToSpend(ctx: Ctx, w: Worth): SafeToSpend {
       limitedByCash = true
     }
   }
-  perDay = Math.round(perDay)
-  const today = perDay - plan.flexSpentToday
+  // Whole units: "per day" never needs cents.
+  perDay = Math.round(perDay / 100) * 100
+  const short = cashLeft !== null && cashLeft < 0 && (limitedByCash || basis === 'cash')
+  const today = short ? 0 : perDay - plan.flexSpentToday
   const leftPeriod = Math.round(leftStart - plan.flexSpentToday)
-  const status: SafeToSpend['status'] = today < 0 || leftPeriod < 0 ? 'over' : perDay > 0 && today < perDay * 0.25 ? 'tight' : 'ok'
+  const status: SafeToSpend['status'] = short ? 'short' : today < 0 || leftPeriod < 0 ? 'over' : limitedByCash || (perDay > 0 && today < perDay * 0.25) ? 'tight' : 'ok'
   return {
     basis,
     perDay,
@@ -473,6 +520,8 @@ export function safeToSpend(ctx: Ctx, w: Worth): SafeToSpend {
     liquid: w.liquid,
     limitedByCash,
     status,
+    cashLeft,
+    cardsDue,
   }
 }
 
@@ -512,10 +561,17 @@ export function forecast(ctx: Ctx, w: Worth, days = 30): Forecast {
       events.push({ date: d, name: r.name, amount: amt })
     }
   }
+  // Purchases still to come are in the daily average; what is owed today is paid on the due date.
+  for (const c of w.dues) {
+    if (c.date > end) continue
+    const d = c.date <= ctx.today ? addDays(ctx.today, 1) : c.date
+    byDay.set(d, (byDay.get(d) ?? 0) - c.amount)
+    events.push({ date: d, name: `Pago de ${c.name}`, amount: -c.amount })
+  }
   let v = w.liquid
   const points = [{ date: ctx.today, value: v }]
   let min = { date: ctx.today, value: v }
-  let firstBelow: ISODate | null = v < ctx.s.buffer ? ctx.today : null
+  let firstBelow: ISODate | null = v < 0 ? ctx.today : null
   for (let i = 1; i <= days; i++) {
     const d = addDays(ctx.today, i)
     v += (byDay.get(d) ?? 0) - avgDaily

@@ -29,7 +29,7 @@ export function SectionHead({ title, action, id }: { title: string; action?: Rea
 
 export function LinkButton({ children, onClick, label }: { children: ReactNode; onClick: () => void; label?: string }) {
   return (
-    <button type="button" onClick={onClick} aria-label={label} className="inline-flex min-h-[36px] items-center gap-0.5 rounded-full px-2 -mr-2 text-sm font-semibold text-link hover:bg-raised">
+    <button type="button" onClick={onClick} aria-label={label} className="-mr-2 inline-flex min-h-[36px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-2 text-sm font-semibold text-link hover:bg-raised">
       {children}
       <ChevronRight size={16} aria-hidden="true" />
     </button>
@@ -73,9 +73,9 @@ export function PageHead({ title, sub, actions }: { title: string; sub?: ReactNo
 
 export function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
   return (
-    <div className="card-tight">
+    <div className="card-tight @container min-w-0">
       <div className="eyebrow">{label}</div>
-      <div className="mt-1.5 text-[22px] font-semibold leading-tight">{children}</div>
+      <div className="mt-1.5 text-[length:clamp(14px,18cqi,22px)] font-semibold leading-tight">{children}</div>
       {sub ? <div className="mt-1 text-[13px] text-mute">{sub}</div> : null}
     </div>
   )

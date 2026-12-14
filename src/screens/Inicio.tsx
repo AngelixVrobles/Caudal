@@ -1,0 +1,509 @@
+import { useState } from 'react'
+import { ArrowLeftRight, Calculator, Camera, ChevronDown, CircleAlert, CircleCheck, Mic, Plus, TriangleAlert } from 'lucide-react'
+import type { Recurring } from '../data/types'
+import { store, useData, useSettings } from '../data/store'
+import { go, openSheet, showTxs, useDerived } from '../app/state'
+import { BigMoney, Money, useMoney } from '../ui/Money'
+import { Empty, LinkButton, Meter, SectionHead, Tile } from '../ui/bits'
+import { TxRow } from '../ui/TxRow'
+import { toast } from '../ui/toast'
+import { LineArea, Ring, Sparkline } from '../charts/charts'
+import { InsightList } from '../features/InsightList'
+import { useAI } from '../features/ai'
+import { useDictationAvailable } from '../features/voice'
+import { fmtDay, fmtPeriod, fmtRelDay } from '../lib/dates'
+import { elapsedShare, netWorthSeries, summarize } from '../engine/finance'
+import { confirmOccurrence, nextAfter } from '../engine/recurring'
+import { defaultAccount } from '../engine/parse'
+
+const STATUS = {
+  ok: { label: 'Vas bien', cls: 'badge-pos', Icon: CircleCheck },
+  tight: { label: 'Con cuidado', cls: 'badge-warn', Icon: TriangleAlert },
+  over: { label: 'Te pasaste', cls: 'badge-neg', Icon: CircleAlert },
+  short: { label: 'Falta efectivo', cls: 'badge-neg', Icon: CircleAlert },
+} as const
+
+function greeting(name?: string) {
+  const h = new Date().getHours()
+  const g = h < 6 ? 'Buenas noches' : h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'
+  return name ? `${g}, ${name}` : g
+}
+
+function QuickActions() {
+  const ai = useAI()
+  const voice = useDictationAvailable()
+  const acts = [
+    { label: 'Agregar', Icon: Plus, run: () => openSheet({ kind: 'capture' }), primary: true },
+    ...(ai.state !== 'off' ? [{ label: 'Ticket', Icon: Camera, run: () => openSheet({ kind: 'capture', mode: 'photo' }), primary: false }] : []),
+    ...(voice ? [{ label: 'Dictar', Icon: Mic, run: () => openSheet({ kind: 'capture', mode: 'voice' }), primary: false }] : []),
+    { label: 'Transferir', Icon: ArrowLeftRight, run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), primary: false },
+    { label: '¿Me alcanza?', Icon: Calculator, run: () => openSheet({ kind: 'simulate' }), primary: false },
+  ]
+  return (
+    <div className="mt-6 flex gap-1 sm:gap-3">
+      {acts.map((a) => (
+        <button key={a.label} type="button" onClick={a.run} className="group flex min-w-0 flex-1 flex-col items-center gap-2 sm:flex-none sm:px-1">
+          <span className={`grid h-12 w-12 place-items-center rounded-full transition-transform group-active:scale-95 ${a.primary ? 'bg-pill text-on-pill' : 'bg-raised text-ink group-hover:bg-[color-mix(in_oklab,var(--c-raised)_80%,var(--c-ink))]'}`}>
+            <a.Icon size={21} aria-hidden="true" />
+          </span>
+          <span className="max-w-full text-balance text-center text-[12.5px] font-medium leading-tight hyphens-auto">{a.label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function Hero() {
+  const { sts, ctx } = useDerived()
+  const s = useSettings()
+  const money = useMoney()
+  const [why, setWhy] = useState(false)
+  const st = STATUS[sts.status]
+  const share = elapsedShare(ctx.period, ctx.today)
+  const p = sts.plan
+  if (sts.basis === 'none') {
+    return (
+      <section className="card" aria-labelledby="hero-t">
+        <h2 id="hero-t" className="eyebrow">
+          Disponible hoy
+        </h2>
+        <p className="mt-3 max-w-[40ch] text-[17px]">Agrega una cuenta y tu ingreso para saber cuánto puedes gastar cada día.</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'account' })}>
+            Agregar cuenta
+          </button>
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => openSheet({ kind: 'recurring', draft: { type: 'income', name: 'Sueldo', freq: 'semimonthly' } })}>
+            Agregar ingreso
+          </button>
+        </div>
+        <QuickActions />
+      </section>
+    )
+  }
+  return (
+    <section className="card" aria-labelledby="hero-t">
+      <div className="flex items-start justify-between gap-3">
+        <h2 id="hero-t" className="eyebrow mt-1">
+          Disponible hoy
+        </h2>
+        <span className={`badge ${st.cls}`}>
+          <st.Icon size={13} aria-hidden="true" /> {st.label}
+        </span>
+      </div>
+      <div className="mt-2">
+        <BigMoney cents={sts.today} className={`text-[56px] sm:text-[68px] ${sts.today < 0 ? 'text-neg' : ''}`} decimals={false} />
+      </div>
+      <p className="mt-1 text-[15px] text-mute">
+        {sts.status === 'short' && sts.cashLeft !== null ? (
+          <>
+            Te faltan <Money cents={-sts.cashLeft} className="font-semibold text-neg" /> para cubrir tus pagos
+            {p.nextIncome ? ` antes de tu ingreso del ${fmtDay(p.nextIncome, s.locale)}` : ' de este periodo'}.
+          </>
+        ) : sts.leftPeriod >= 0 ? (
+          <>
+            Te quedan <Money cents={sts.leftPeriod} className="font-semibold text-ink" /> para {sts.daysLeft} {sts.daysLeft === 1 ? 'día' : 'días'} · <Money cents={sts.perDay} decimals="never" /> al día
+          </>
+        ) : (
+          <>
+            Te pasaste por <Money cents={-sts.leftPeriod} className="font-semibold text-neg" /> en este periodo
+          </>
+        )}
+      </p>
+      {sts.limitedByCash && sts.status !== 'short' && p.nextIncome ? (
+        <p className="mt-1 text-[13px] text-warn">Tu efectivo manda hasta tu ingreso del {fmtDay(p.nextIncome, s.locale)}.</p>
+      ) : null}
+      {sts.basis === 'plan' && sts.flexBudget > 0 ? (
+        <div className="mt-5">
+          <Meter value={sts.flexSpent} max={sts.flexBudget} tone={sts.flexSpent > sts.flexBudget ? 'neg' : 'brand'} marker={share} label="Gasto flexible del periodo" height={10} />
+          <div className="mt-2 flex justify-between gap-3 text-[13px] text-mute">
+            <span>
+              Gastado <Money cents={sts.flexSpent} className="text-ink" /> de <Money cents={sts.flexBudget} />
+            </span>
+            <span>
+              Hoy: <Money cents={sts.spentToday} className="text-ink" />
+            </span>
+          </div>
+        </div>
+      ) : null}
+      <button type="button" className="mt-4 inline-flex min-h-[36px] items-center gap-1 text-sm font-semibold text-link" aria-expanded={why} onClick={() => setWhy(!why)}>
+        ¿Cómo se calcula?
+        <ChevronDown size={16} className={`transition-transform ${why ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {why ? (
+        <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 rounded-[12px] bg-raised p-4 text-sm">
+          {sts.basis === 'plan' ? (
+            <>
+              <dt className="text-mute">Ingreso del periodo</dt>
+              <dd className="num money-sensitive text-right">{money(p.plannedIncome)}</dd>
+              <dt className="text-mute">Pagos fijos</dt>
+              <dd className="num money-sensitive text-right">−{money(p.billsPaid + p.billsUpcoming)}</dd>
+              <dt className="text-mute">Ahorro para metas</dt>
+              <dd className="num money-sensitive text-right">−{money(Math.max(p.savingsPlan, p.savingsDone))}</dd>
+              <dt className="font-semibold">Para gastar en el periodo</dt>
+              <dd className="num money-sensitive text-right font-semibold">{money(sts.flexBudget)}</dd>
+              <dt className="text-mute">Ya gastaste (antes de hoy)</dt>
+              <dd className="num money-sensitive text-right">−{money(sts.flexSpent - sts.spentToday)}</dd>
+              <dt className="text-mute">Entre {sts.daysLeft} días</dt>
+              <dd className="num money-sensitive text-right">{money(Math.round((sts.flexBudget - sts.flexSpent + sts.spentToday) / Math.max(1, sts.daysLeft)), { decimals: 'never' })} / día</dd>
+            </>
+          ) : null}
+          {sts.cashLeft !== null && (sts.basis === 'cash' || sts.limitedByCash) ? (
+            <>
+              <dt className={`text-mute ${sts.basis === 'plan' ? 'mt-2 border-t border-divider pt-2' : ''}`}>Dinero en cuentas de uso diario</dt>
+              <dd className={`num money-sensitive text-right ${sts.basis === 'plan' ? 'mt-2 border-t border-divider pt-2' : ''}`}>{money(sts.liquid)}</dd>
+              <dt className="text-mute">{p.nextIncome ? `Pagos antes del ${fmtDay(p.nextIncome, s.locale)}` : 'Pagos que faltan del periodo'}</dt>
+              <dd className="num money-sensitive text-right">−{money(p.billsBeforeIncome)}</dd>
+              {sts.cardsDue ? (
+                <>
+                  <dt className="text-mute">Pago de tarjetas</dt>
+                  <dd className="num money-sensitive text-right">−{money(sts.cardsDue)}</dd>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {s.buffer ? (
+            <>
+              <dt className="text-mute">Colchón que nunca cuenta</dt>
+              <dd className="num money-sensitive text-right">{money(s.buffer)}</dd>
+            </>
+          ) : null}
+          {sts.cashLeft !== null && (sts.basis === 'cash' || sts.limitedByCash) ? (
+            <>
+              <dt className="font-semibold">Queda en efectivo</dt>
+              <dd className={`num money-sensitive text-right font-semibold ${sts.cashLeft < 0 ? 'text-neg' : ''}`}>{money(sts.cashLeft)}</dd>
+              <dd className="col-span-2 mt-1 text-[13px] text-mute">
+                {sts.status === 'short' ? 'Tus cuentas de uso diario no alcanzan para los pagos que vienen. Mueve dinero de tu ahorro o pospón un pago.' : 'Usamos lo que sea menor: tu plan del periodo o el efectivo que tienes hasta tu próximo ingreso.'}
+              </dd>
+            </>
+          ) : null}
+        </dl>
+      ) : null}
+      <QuickActions />
+    </section>
+  )
+}
+
+function DueRow({ r }: { r: Recurring }) {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const cat = ctx.cat.get(r.categoryId ?? '')
+  const confirm = () => {
+    const acc = r.accountId && ctx.acc.get(r.accountId) ? r.accountId : defaultAccount(data, today)
+    if (!acc) {
+      openSheet({ kind: 'account' })
+      return
+    }
+    const { tx, next } = confirmOccurrence(r, r.nextDate, r.amount, acc)
+    store.bulk({ txs: [tx], lists: [{ kind: 'recurring', item: next }] })
+    toast(`${r.name} registrado`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [tx], lists: [{ kind: 'recurring', item: r }] }) } })
+  }
+  const skip = () => {
+    const next = { ...r, nextDate: nextAfter(r.nextDate, r.freq) }
+    store.upsert('recurring', next)
+    toast(`${r.name}: se omitió esta vez`, { action: { label: 'Deshacer', run: () => store.upsert('recurring', r) } })
+  }
+  return (
+    <li className="flex flex-wrap items-center gap-3 py-2.5">
+      <Tile icon={r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium">{r.name}</div>
+        <div className="text-[13px] text-mute">
+          {r.nextDate < today ? 'Venció ' : ''}
+          {fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · <Money cents={r.type === 'income' ? r.amount : -r.amount} sign={r.type === 'income'} className={r.type === 'income' ? 'text-pos' : ''} />
+        </div>
+      </div>
+      <div className="flex gap-1.5">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={skip}>
+          Omitir
+        </button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={confirm}>
+          {r.type === 'income' ? 'Llegó' : 'Pagado'}
+        </button>
+      </div>
+    </li>
+  )
+}
+
+export function DueCard() {
+  const { due } = useDerived()
+  if (!due.length) return null
+  return (
+    <section className="card" aria-labelledby="due-t">
+      <SectionHead id="due-t" title="Por confirmar" action={due.length > 4 ? <LinkButton onClick={() => go('recurrentes')}>Ver todos</LinkButton> : undefined} />
+      <p className="-mt-1.5 mb-1 text-sm text-mute">Confirma lo que ya se cobró o se depositó para que tus saldos cuadren.</p>
+      <ul className="divide-y divide-divider">
+        {due.slice(0, 4).map((r) => (
+          <DueRow key={r.id} r={r} />
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function ForecastCard() {
+  const { fc, ctx } = useDerived()
+  const money = useMoney()
+  const loc = ctx.s.locale
+  if (fc.points.length < 2) return null
+  return (
+    <section className="card" aria-labelledby="fc-t">
+      <SectionHead id="fc-t" title="Próximos 30 días" action={<LinkButton onClick={() => go('reportes')}>Detalle</LinkButton>} />
+      <div className="-mt-1 mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-mute">
+        <span>
+          Hoy <Money cents={fc.start} className="font-semibold text-ink" decimals="never" />
+        </span>
+        <span>
+          En 30 días <Money cents={fc.end} className={`font-semibold ${fc.end < 0 ? 'text-neg' : 'text-ink'}`} decimals="never" />
+        </span>
+        {fc.firstBelow ? (
+          <span className="badge badge-neg">
+            <CircleAlert size={12} aria-hidden="true" /> Negativo desde el {fmtDay(fc.firstBelow, loc)}
+          </span>
+        ) : null}
+      </div>
+      <LineArea points={fc.points} markMin ariaLabel={`Saldo proyectado de cuentas de uso diario. Mínimo de ${money(fc.min.value, { decimals: 'never' })} el ${fmtDay(fc.min.date, loc)}.`} height={190} />
+    </section>
+  )
+}
+
+function BudgetCard() {
+  const { lines, ctx, cur } = useDerived()
+  const share = elapsedShare(ctx.period, ctx.today)
+  const withBudget = lines.filter((l) => l.available > 0).sort((a, b) => b.pct - a.pct)
+  return (
+    <section className="card" aria-labelledby="bud-t">
+      <SectionHead id="bud-t" title={`Presupuesto · ${fmtPeriod(ctx.period, ctx.s.locale, ctx.s.startDay)}`.replace(/ \d{4}$/, '')} action={<LinkButton onClick={() => go('presupuesto')}>Ver todo</LinkButton>} />
+      {withBudget.length ? (
+        <ul className="flex flex-col gap-4">
+          {withBudget.slice(0, 5).map((l) => (
+            <li key={l.cat.id}>
+              <button type="button" className="w-full text-left" onClick={() => showTxs({ categoryId: l.cat.id, from: ctx.period.start, to: ctx.period.end })}>
+                <div className="mb-1.5 flex items-center gap-2.5">
+                  <Tile icon={l.cat.icon} color={l.cat.color} size={28} />
+                  <span className="flex-1 truncate font-medium">{l.cat.name}</span>
+                  <span className="text-right text-sm">
+                    {l.left >= 0 ? (
+                      <>
+                        <Money cents={l.left} className="font-semibold" /> <span className="text-mute">libres</span>
+                      </>
+                    ) : (
+                      <span className="font-semibold text-neg">
+                        <Money cents={-l.left} /> de más
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <Meter value={l.spent} max={l.available} tone={l.pace === 'over' ? 'neg' : l.pace === 'ahead' ? 'warn' : 'brand'} marker={share} label={`${l.cat.name}: ${Math.round(l.pct * 100)}% usado`} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : cur.byCat.size ? (
+        <ul className="flex flex-col gap-3">
+          {[...cur.byCat.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5)
+            .map(([id, v]) => {
+              const c = ctx.cat.get(id)
+              return (
+                <li key={id} className="flex items-center gap-2.5">
+                  <Tile icon={c?.icon ?? 'CircleDashed'} color={c?.color} size={28} />
+                  <span className="flex-1 truncate font-medium">{c?.name ?? 'Sin categoría'}</span>
+                  <Money cents={v} className="font-semibold" />
+                </li>
+              )
+            })}
+        </ul>
+      ) : (
+        <p className="text-sm text-mute">Cuando registres gastos verás aquí en qué se va tu dinero.</p>
+      )}
+    </section>
+  )
+}
+
+function WorthCard() {
+  const { worth, health, ctx } = useDerived()
+  const [open, setOpen] = useState(false)
+  const series = netWorthSeries(ctx, 6)
+  const prev = series.length > 1 ? series[series.length - 2].value : null
+  const delta = prev !== null ? worth.net - prev : null
+  // The tip goes with the part that loses the most points.
+  const weakest = [...health.parts].sort((a, b) => (1 - b.score) * b.weight - (1 - a.score) * a.weight).find((x) => x.score < 1)
+  const ringColor = health.tone === 'good' ? 'var(--c-pos)' : health.tone === 'warn' ? 'var(--c-warn)' : health.tone === 'bad' ? 'var(--c-neg)' : 'var(--c-s1)'
+  return (
+    <section className="card @container" aria-labelledby="nw-t">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 id="nw-t" className="eyebrow">
+            Patrimonio neto
+          </h2>
+          <BigMoney cents={worth.net} className="mt-1.5 block text-[34px]" decimals={false} />
+          {delta !== null ? (
+            <p className="mt-1 text-[13px] text-mute">
+              <Money cents={delta} sign tone={delta >= 0 ? 'pos' : 'neg'} className="font-semibold" /> desde el periodo anterior
+            </p>
+          ) : null}
+        </div>
+        {series.length > 2 ? (
+          <div className="hidden shrink-0 @min-[280px]:block">
+            <Sparkline values={series.map((p) => p.value)} width={110} height={44} />
+          </div>
+        ) : null}
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" className="rounded-[12px] bg-raised p-3 text-left hover:bg-[color-mix(in_oklab,var(--c-raised)_85%,var(--c-ink))]" onClick={() => go('cuentas')}>
+          <div className="text-[12px] font-medium text-mute">Tienes</div>
+          <Money cents={worth.assets} className="font-semibold" decimals="never" />
+        </button>
+        <button type="button" className="rounded-[12px] bg-raised p-3 text-left hover:bg-[color-mix(in_oklab,var(--c-raised)_85%,var(--c-ink))]" onClick={() => go('deudas')}>
+          <div className="text-[12px] font-medium text-mute">Debes</div>
+          <Money cents={worth.debts} className="font-semibold" decimals="never" />
+        </button>
+      </div>
+      <div className="mt-5 border-t border-divider pt-5">
+        <button type="button" className="flex w-full items-center gap-4 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Ring pct={health.score / 100} size={64} stroke={7} color={ringColor}>
+            <span className="display text-[20px]">{health.enoughData ? health.score : '–'}</span>
+          </Ring>
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">Salud financiera: {health.enoughData ? health.label : 'faltan datos'}</span>
+            <span className="block text-[13px] text-mute">{weakest ? weakest.tip : 'Todo en orden. Sigue así.'}</span>
+          </span>
+          <ChevronDown size={18} className={`shrink-0 text-mute transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </button>
+        {open ? (
+          <ul className="mt-4 flex flex-col gap-3">
+            {health.parts.map((p) => (
+              <li key={p.key}>
+                <div className="mb-1 flex justify-between gap-3 text-sm">
+                  <span className="font-medium">{p.label}</span>
+                  <span className="text-mute">
+                    {Math.round(p.score * p.weight)} / {p.weight}
+                  </span>
+                </div>
+                <Meter value={p.score} max={1} tone={p.score >= 0.8 ? 'pos' : p.score >= 0.5 ? 'brand' : 'warn'} label={p.label} height={6} />
+                <p className="mt-1 text-[13px] text-mute">{p.detail}</p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
+function UpcomingCard() {
+  const { soon, ctx, today } = useDerived()
+  const items = soon.filter((u) => u.r.active).slice(0, 6)
+  const total = soon.filter((u) => u.r.active && u.r.type === 'expense').reduce((s, u) => s + u.r.amount, 0)
+  return (
+    <section className="card" aria-labelledby="up-t">
+      <SectionHead id="up-t" title="Próximos 14 días" action={<LinkButton onClick={() => go('recurrentes')}>Recurrentes</LinkButton>} />
+      {items.length ? (
+        <>
+          <p className="-mt-1.5 mb-2 text-sm text-mute">
+            <Money cents={total} className="font-semibold text-ink" /> en pagos programados
+          </p>
+          <ul className="divide-y divide-divider">
+            {items.map((u) => {
+              const cat = ctx.cat.get(u.r.categoryId ?? '')
+              return (
+                <li key={`${u.r.id}-${u.date}`}>
+                  <button type="button" className="row-btn" onClick={() => openSheet({ kind: 'recurring', rec: u.r })}>
+                    <Tile icon={u.r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={u.r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} size={36} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{u.r.name}</span>
+                      <span className="block text-[13px] text-mute">{fmtRelDay(u.date, ctx.s.locale, today)}</span>
+                    </span>
+                    <Money cents={u.r.type === 'income' ? u.r.amount : -u.r.amount} sign={u.r.type === 'income'} className={`font-semibold ${u.r.type === 'income' ? 'text-pos' : ''}`} />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      ) : (
+        <div className="text-sm text-mute">
+          <p>Sin pagos programados. Agrega renta, servicios y suscripciones para que nada te sorprenda.</p>
+          <button type="button" className="btn btn-soft btn-sm mt-3" onClick={() => openSheet({ kind: 'recurring' })}>
+            <Plus size={16} aria-hidden="true" /> Agregar pago fijo
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function RecentCard() {
+  const data = useData()
+  const { ctx } = useDerived()
+  const recent = data.txs.slice(0, 7)
+  return (
+    <section className="card" aria-labelledby="rec-t">
+      <SectionHead id="rec-t" title="Movimientos recientes" action={<LinkButton onClick={() => go('movimientos')}>Ver todos</LinkButton>} />
+      {recent.length ? (
+        <ul>
+          {recent.map((t) => (
+            <TxRow key={t.id} t={t} ctx={ctx} showDate onOpen={(tx) => openSheet({ kind: 'tx', tx })} />
+          ))}
+        </ul>
+      ) : (
+        <Empty icon="Receipt" title="Aún no hay movimientos" body="Escribe «85 tacos ayer» y listo. También puedes importar un CSV de tu banco.">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'capture' })}>
+            <Plus size={16} aria-hidden="true" /> Agregar
+          </button>
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => openSheet({ kind: 'csv' })}>
+            Importar CSV
+          </button>
+        </Empty>
+      )}
+    </section>
+  )
+}
+
+export function Inicio() {
+  const s = useSettings()
+  const { insights, ctx } = useDerived()
+  const month = summarize(ctx, ctx.period.start, ctx.period.end)
+  return (
+    <div>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-2 sm:mb-7">
+        <div>
+          <p className="text-[15px] text-mute">{greeting(s.name)}</p>
+          <h1 className="display mt-1 text-[30px] sm:text-[40px]">Tu dinero hoy</h1>
+        </div>
+        <div className="flex gap-4 text-sm">
+          <span>
+            <span className="text-mute">Ingresos </span>
+            <Money cents={month.income} className="font-semibold text-pos" decimals="never" />
+          </span>
+          <span>
+            <span className="text-mute">Gastos </span>
+            <Money cents={month.expense} className="font-semibold" decimals="never" />
+          </span>
+        </div>
+      </div>
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-5">
+        <div className="flex min-w-0 flex-col gap-4 lg:flex-[7] lg:gap-5">
+          <Hero />
+          <DueCard />
+          {insights.length ? (
+            <section aria-labelledby="ins-t">
+              <h2 id="ins-t" className="sr-only">
+                Alertas e ideas
+              </h2>
+              <InsightList items={insights} max={3} />
+            </section>
+          ) : null}
+          <ForecastCard />
+          <BudgetCard />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4 lg:flex-[5] lg:gap-5">
+          <WorthCard />
+          <UpcomingCard />
+          <RecentCard />
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -253,7 +253,12 @@ export function LineArea({
           {markMin && minI > 0 ? (
             <g>
               <circle cx={x(minI)} cy={y(vals[minI])} r={4.5} fill={vals[minI] < 0 ? 'var(--c-neg)' : 'var(--c-ink)'} stroke="var(--c-surface)" strokeWidth={2} />
-              <text x={Math.min(width - 4, Math.max(padL + 30, x(minI)))} y={y(vals[minI]) + 18} textAnchor="middle" className="fill-[var(--c-mute)] text-[11px] font-semibold num">
+              <text
+                x={x(minI)}
+                y={y(vals[minI]) > height * 0.55 ? y(vals[minI]) - 12 : y(vals[minI]) + 20}
+                textAnchor={x(minI) > width - 80 ? 'end' : x(minI) < padL + 60 ? 'start' : 'middle'}
+                className="fill-[var(--c-mute)] text-[11px] font-semibold num"
+              >
                 Mínimo {f.compact(vals[minI])}
               </text>
             </g>
@@ -347,12 +352,12 @@ export function Heatmap({ start, end, values, ariaLabel }: { start: ISODate; end
   const q = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : 0)
   const steps = [q(0.2), q(0.4), q(0.6), q(0.8)]
   const level = (v: number) => (v <= 0 ? 0 : v <= steps[0] ? 1 : v <= steps[1] ? 2 : v <= steps[2] ? 3 : v <= steps[3] ? 4 : 5)
-  const mix = [0, 18, 34, 52, 72, 92]
+  const mix = [0, 18, 34, 52, 72, 100]
   const firstDow = (new Date(start + 'T12:00:00').getDay() + 6) % 7
-  const heads = ['L', 'M', 'M', 'J', 'V', 'S', 'D']
+  const heads = ['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do']
   return (
-    <div>
-      <div className="grid grid-cols-7 gap-1.5" role="grid" aria-label={ariaLabel}>
+    <div className="mx-auto w-full max-w-[340px]">
+      <div className="grid grid-cols-7 gap-1.5" role="group" aria-label={ariaLabel}>
         {heads.map((h, i) => (
           <div key={i} className="pb-1 text-center text-[11px] font-semibold text-faint" aria-hidden="true">
             {h}
@@ -368,8 +373,9 @@ export function Heatmap({ start, end, values, ariaLabel }: { start: ISODate; end
             <button
               type="button"
               key={d}
-              className="relative aspect-square min-h-[28px] rounded-[8px] text-[11px] font-semibold transition-transform hover:scale-[1.06] focus-visible:scale-[1.06]"
-              style={{ background: l === 0 ? 'var(--c-track)' : `color-mix(in oklab, var(--c-s1) ${mix[l]}%, var(--c-surface))`, color: l >= 4 ? '#fff' : 'var(--c-mute)' }}
+              data-l={l}
+              className="hm-cell relative aspect-square min-h-[28px] rounded-[8px] text-[11px] font-semibold transition-transform hover:scale-[1.06] focus-visible:scale-[1.06]"
+              style={{ background: l === 0 ? 'var(--c-track)' : `color-mix(in oklab, var(--c-s1) ${mix[l]}%, var(--c-surface))` }}
               aria-label={`${f.day(d)}: ${v > 0 ? f.money(v) : 'sin gastos'}`}
               onPointerEnter={() => setHi(d)}
               onPointerLeave={() => setHi(null)}

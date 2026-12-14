@@ -1,0 +1,454 @@
+import { useId, useState } from 'react'
+import { ChevronDown, Copy, Plus, Trash2, X } from 'lucide-react'
+import type { AppData, Category, Split, Tx } from '../data/types'
+import { store, useData } from '../data/store'
+import { useDerived, openSheet } from '../app/state'
+import { Sheet } from '../ui/Sheet'
+import { AmountInput, Field, Segmented } from '../ui/Field'
+import { AccountSelect, CategorySelect, QuickCats } from '../ui/pickers'
+import { Empty } from '../ui/bits'
+import { toast } from '../ui/toast'
+import { useMoney } from '../ui/Money'
+import { addDays, type ISODate } from '../lib/dates'
+import { convert } from '../lib/money'
+import { merchantKey, norm, uid } from '../lib/text'
+import { defaultAccount, guessCategory } from '../engine/parse'
+
+type Kind = 'expense' | 'income' | 'transfer'
+
+/** Categories used most in the last 90 days, topped up with the starter order. */
+export function topCategories(data: AppData, kind: 'expense' | 'income', today: ISODate, n = 8): Category[] {
+  const since = addDays(today, -90)
+  const count = new Map<string, number>()
+  for (const t of data.txs) {
+    if (t.date < since) break
+    if (t.type === kind && t.categoryId) count.set(t.categoryId, (count.get(t.categoryId) ?? 0) + 1)
+  }
+  const live = data.categories.filter((c) => c.kind === kind && !c.archived)
+  const ranked = [...live].sort((a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0) || a.order - b.order)
+  return ranked.slice(0, n)
+}
+
+export function recentPayees(data: AppData, kind: 'expense' | 'income', n = 40): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const t of data.txs) {
+    if (t.type !== kind || !t.payee) continue
+    const k = t.payee.toLowerCase()
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(t.payee)
+    if (out.length >= n) break
+  }
+  return out
+}
+
+/** The keyword a rule should look for in future payees. */
+export function ruleMatchFor(payee: string): string {
+  const k = merchantKey(payee)
+  if (!k) return norm(payee)
+  return norm(payee).includes(k) ? k : k.split(' ')[0]
+}
+
+interface SplitRow {
+  key: string
+  categoryId?: string
+  amount: number | null
+}
+
+export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; onClose: () => void }) {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const src = tx ?? draft ?? {}
+  const isAdjust = src.type === 'adjust'
+  const [kind, setKind] = useState<Kind>(src.type === 'income' || src.type === 'transfer' ? src.type : 'expense')
+  const [amount, setAmount] = useState<number | null>(src.amount !== undefined ? Math.abs(src.amount) : null)
+  const [adjustSign, setAdjustSign] = useState<1 | -1>((src.amount ?? 0) < 0 ? -1 : 1)
+  const [payee, setPayee] = useState(src.payee ?? '')
+  const [categoryId, setCategoryId] = useState<string | undefined>(src.categoryId)
+  const [catTouched, setCatTouched] = useState(!!tx?.categoryId || !!draft?.categoryId)
+  const [accountId, setAccountId] = useState<string | undefined>(src.accountId ?? defaultAccount(data, today))
+  const [toAccountId, setToAccountId] = useState<string | undefined>(src.toAccountId)
+  const [toAmount, setToAmount] = useState<number | null>(src.toAmount ?? null)
+  const [date, setDate] = useState<ISODate>(src.date ?? today)
+  const [note, setNote] = useState(src.note ?? '')
+  const [tags, setTags] = useState((src.tags ?? []).join(' '))
+  const [splitOn, setSplitOn] = useState(!!src.splits?.length)
+  const [splits, setSplits] = useState<SplitRow[]>(() =>
+    src.splits?.length
+      ? src.splits.map((s) => ({ key: uid(6), categoryId: s.categoryId, amount: s.amount }))
+      : [
+          { key: uid(6), categoryId: src.categoryId, amount: null },
+          { key: uid(6), categoryId: undefined, amount: null },
+        ],
+  )
+  const [makeRule, setMakeRule] = useState(false)
+  const [tried, setTried] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(!!(src.note || src.tags?.length || src.splits?.length))
+
+  const live = data.accounts.filter((a) => !a.archived)
+  const from = accountId ? ctx.acc.get(accountId) : undefined
+  const to = toAccountId ? ctx.acc.get(toAccountId) : undefined
+  const crossCurrency = kind === 'transfer' && !!from && !!to && from.currency !== to.currency
+  const autoTo = crossCurrency && from && to && amount ? convertSafe(amount, from.currency, to.currency, ctx.s.baseCurrency, ctx.s.rates) : null
+  const toAmt = toAmount ?? autoTo
+  const catKind = kind === 'income' ? 'income' : 'expense'
+  const quick = topCategories(data, catKind, today)
+  const payees = recentPayees(data, catKind)
+  const splitSum = splits.reduce((s, r) => s + (r.amount ?? 0), 0)
+  const guessed = payee.trim() ? guessCategory(data, payee, catKind) : {}
+  const ruleOffer = !isAdjust && kind !== 'transfer' && !splitOn && catTouched && !!categoryId && payee.trim().length > 1 && guessed.id !== categoryId
+
+  const errors: Record<string, string> = {}
+  if (!amount || amount <= 0) errors.amount = 'Escribe un monto mayor que cero.'
+  if (!accountId || !from) errors.account = 'Elige una cuenta.'
+  if (kind === 'transfer' && !isAdjust) {
+    if (!toAccountId) errors.to = 'Elige la cuenta de destino.'
+    else if (toAccountId === accountId) errors.to = 'Elige una cuenta distinta a la de origen.'
+    if (crossCurrency && (!toAmt || toAmt <= 0)) errors.toAmount = 'Escribe cuánto llegó a la otra cuenta.'
+  }
+  if (splitOn && kind !== 'transfer' && amount) {
+    if (splits.some((r) => !r.categoryId || !r.amount)) errors.splits = 'Cada división necesita categoría y monto.'
+    else if (splitSum !== amount) errors.splits = splitSum < amount ? `Faltan ${money(amount - splitSum)} por dividir.` : `Te pasaste por ${money(splitSum - amount)}.`
+  }
+  const valid = Object.keys(errors).length === 0
+  const err = (k: string) => (tried ? errors[k] : undefined)
+
+  const changePayee = (v: string) => {
+    setPayee(v)
+    if (!catTouched) {
+      const g = v.trim() ? guessCategory(data, v, catKind) : {}
+      setCategoryId(g.id)
+    }
+  }
+  const changeKind = (k: Kind) => {
+    setKind(k)
+    if (k !== 'transfer' && !catTouched) {
+      const g = payee.trim() ? guessCategory(data, payee, k) : {}
+      setCategoryId(g.id ?? (k === 'income' ? 'otros_ingresos' : undefined))
+    }
+  }
+  const pickCat = (id: string | undefined) => {
+    setCategoryId(id)
+    setCatTouched(true)
+  }
+
+  const build = (): Tx | null => {
+    if (!valid || !amount || !accountId) return null
+    const tagList = tags
+      .split(/[\s,]+/)
+      .map((t) => t.replace(/^#/, '').trim())
+      .filter(Boolean)
+      .slice(0, 8)
+    const type: Tx['type'] = isAdjust ? 'adjust' : kind
+    const t: Tx = {
+      id: tx?.id ?? draft?.id ?? uid(),
+      date,
+      amount: isAdjust ? adjustSign * amount : amount,
+      type,
+      accountId,
+      payee: payee.trim() || (type === 'transfer' ? 'Transferencia' : type === 'adjust' ? 'Ajuste de saldo' : (ctx.cat.get(categoryId ?? '')?.name ?? (type === 'income' ? 'Ingreso' : 'Gasto'))),
+      source: tx?.source ?? draft?.source ?? 'manual',
+      createdAt: tx?.createdAt ?? Date.now(),
+    }
+    if (type === 'transfer') {
+      t.toAccountId = toAccountId
+      if (crossCurrency && toAmt) t.toAmount = toAmt
+    } else if (type !== 'adjust') {
+      if (splitOn) t.splits = splits.map((r): Split => ({ categoryId: r.categoryId as string, amount: r.amount as number }))
+      else if (categoryId) t.categoryId = categoryId
+    }
+    if (note.trim()) t.note = note.trim().slice(0, 500)
+    if (tagList.length) t.tags = tagList
+    if (tx?.recurringId) t.recurringId = tx.recurringId
+    return t
+  }
+
+  const save = () => {
+    setTried(true)
+    const t = build()
+    if (!t) return
+    store.saveTx(t, tx)
+    if (makeRule && ruleOffer && categoryId) {
+      store.upsert('rules', { id: uid(), match: ruleMatchFor(payee), categoryId, createdAt: Date.now() })
+    }
+    const prev = tx
+    toast(prev ? 'Cambios guardados' : 'Movimiento guardado', {
+      action: { label: 'Deshacer', run: () => (prev ? store.saveTx(prev, t) : store.removeTx(t)) },
+    })
+    onClose()
+  }
+  const del = () => {
+    if (!tx) return
+    store.removeTx(tx)
+    toast('Movimiento eliminado', { action: { label: 'Deshacer', run: () => store.saveTx(tx) } })
+    onClose()
+  }
+  const duplicate = () => {
+    if (!tx) return
+    const copy: Tx = { ...tx, id: uid(), date: today, createdAt: Date.now(), source: 'manual' }
+    delete copy.recurringId
+    store.saveTx(copy)
+    toast('Duplicado con fecha de hoy', { action: { label: 'Deshacer', run: () => store.removeTx(copy) } })
+    onClose()
+  }
+
+  if (!live.length && !tx) {
+    return (
+      <Sheet open onClose={onClose} title="Agregar movimiento">
+        <Empty icon="Wallet" title="Primero crea una cuenta" body="Cada movimiento sale de una cuenta o entra a ella: efectivo, débito o tarjeta.">
+          <button type="button" className="btn btn-primary" onClick={() => openSheet({ kind: 'account' })}>
+            <Plus size={18} aria-hidden="true" /> Crear cuenta
+          </button>
+        </Empty>
+      </Sheet>
+    )
+  }
+
+  const title = isAdjust ? 'Ajuste de saldo' : tx ? 'Editar movimiento' : kind === 'income' ? 'Nuevo ingreso' : kind === 'transfer' ? 'Nueva transferencia' : 'Nuevo gasto'
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={title}
+      footer={
+        <div className="flex items-center gap-2">
+          {tx ? (
+            <>
+              <button type="button" className="btn btn-danger btn-sm" onClick={del}>
+                <Trash2 size={16} aria-hidden="true" /> Eliminar
+              </button>
+              {!isAdjust ? (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={duplicate}>
+                  <Copy size={16} aria-hidden="true" /> Duplicar
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          <button type="submit" form={`${fid}-form`} className="btn btn-primary ml-auto min-w-[120px]">
+            Guardar
+          </button>
+        </div>
+      }
+    >
+      <form
+        id={`${fid}-form`}
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          save()
+        }}
+      >
+        {!isAdjust ? (
+          <Segmented<Kind>
+            label="Tipo de movimiento"
+            value={kind}
+            onChange={changeKind}
+            options={[
+              { value: 'expense', label: 'Gasto' },
+              { value: 'income', label: 'Ingreso' },
+              { value: 'transfer', label: 'Transferencia' },
+            ]}
+          />
+        ) : (
+          <Segmented<'1' | '-1'>
+            label="Dirección del ajuste"
+            value={adjustSign === 1 ? '1' : '-1'}
+            onChange={(v) => setAdjustSign(v === '1' ? 1 : -1)}
+            options={[
+              { value: '1', label: 'Suma al saldo' },
+              { value: '-1', label: 'Resta al saldo' },
+            ]}
+          />
+        )}
+
+        <Field label="Monto" htmlFor={`${fid}-amt`} error={err('amount')}>
+          <AmountInput id={`${fid}-amt`} value={amount} onChange={setAmount} currency={from?.currency} large autoFocus={!tx} ariaInvalid={!!err('amount')} />
+        </Field>
+
+        {kind === 'transfer' && !isAdjust ? (
+          <>
+            <Field label="Desde" htmlFor={`${fid}-from`} error={err('account')}>
+              <AccountSelect id={`${fid}-from`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" />
+            </Field>
+            <Field label="Hacia" htmlFor={`${fid}-to`} error={err('to')}>
+              <AccountSelect id={`${fid}-to`} value={toAccountId} onChange={setToAccountId} accounts={data.accounts} exclude={accountId} noneLabel="Elige una cuenta" />
+            </Field>
+            {crossCurrency && to && from ? (
+              <Field label={`Llegó a ${to.name}`} htmlFor={`${fid}-toamt`} error={err('toAmount')} hint={ctx.s.rates[from.currency] || ctx.s.rates[to.currency] ? 'Calculado con tus tipos de cambio; corrígelo si tu banco usó otro.' : undefined}>
+                <AmountInput
+                  id={`${fid}-toamt`}
+                  value={toAmt}
+                  onChange={setToAmount}
+                  currency={to.currency}
+                />
+              </Field>
+            ) : null}
+          </>
+        ) : !isAdjust ? (
+          <>
+            <Field label={kind === 'income' ? 'De quién o por qué' : 'Comercio o concepto'} htmlFor={`${fid}-payee`}>
+              <input
+                id={`${fid}-payee`}
+                className="input"
+                value={payee}
+                onChange={(e) => changePayee(e.target.value)}
+                list={`${fid}-payees`}
+                autoComplete="off"
+                placeholder={kind === 'income' ? 'Ej. Nómina, cliente, venta' : 'Ej. Oxxo, Uber, renta'}
+                maxLength={80}
+              />
+              <datalist id={`${fid}-payees`}>
+                {payees.map((p) => (
+                  <option key={p} value={p} />
+                ))}
+              </datalist>
+            </Field>
+            {!splitOn ? (
+              <div>
+                <div className="label" id={`${fid}-catl`}>
+                  Categoría
+                </div>
+                <QuickCats categories={quick} value={categoryId} onChange={pickCat} label="Categorías frecuentes" />
+                <div className="mt-2">
+                  <CategorySelect id={`${fid}-cat`} value={categoryId} onChange={pickCat} categories={data.categories} kind={catKind} allowNone />
+                </div>
+                {!catTouched && categoryId && guessed.source ? (
+                  <p className="hint mt-1.5">
+                    {guessed.source === 'rule' ? 'Elegida por una de tus reglas.' : guessed.source === 'history' ? 'Elegida porque así la categorizaste antes.' : 'Sugerida por el nombre del comercio.'}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            <Field label="Cuenta" htmlFor={`${fid}-acc`} error={err('account')}>
+              <AccountSelect id={`${fid}-acc`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" />
+            </Field>
+          </>
+        ) : (
+          <Field label="Cuenta" htmlFor={`${fid}-acc`} error={err('account')}>
+            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" />
+          </Field>
+        )}
+
+        <Field label="Fecha" htmlFor={`${fid}-date`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <input id={`${fid}-date`} type="date" className="input flex-1 min-w-[160px]" value={date} max={addDays(today, 366)} onChange={(e) => e.target.value && setDate(e.target.value)} />
+            <button type="button" className="chip" aria-pressed={date === today} onClick={() => setDate(today)}>
+              Hoy
+            </button>
+            <button type="button" className="chip" aria-pressed={date === addDays(today, -1)} onClick={() => setDate(addDays(today, -1))}>
+              Ayer
+            </button>
+          </div>
+        </Field>
+
+        {ruleOffer ? (
+          <label className="flex items-start gap-3 rounded-[12px] bg-raised p-3 text-sm">
+            <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#3d5cf5]" checked={makeRule} onChange={(e) => setMakeRule(e.target.checked)} />
+            <span>
+              Usar siempre <strong>{ctx.cat.get(categoryId ?? '')?.name}</strong> para «{payee.trim()}»
+            </span>
+          </label>
+        ) : null}
+
+        {!isAdjust ? (
+          <div>
+            <button type="button" className="flex min-h-[44px] w-full items-center justify-between text-left font-semibold" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+              Nota, etiquetas y división
+              <ChevronDown size={18} className={`transition-transform ${moreOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </button>
+            {moreOpen ? (
+              <div className="mt-2 flex flex-col gap-4">
+                <Field label="Nota" htmlFor={`${fid}-note`}>
+                  <textarea id={`${fid}-note`} className="input min-h-[72px] py-3" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
+                </Field>
+                <Field label="Etiquetas" htmlFor={`${fid}-tags`} hint="Sepáralas con espacios. Ej. viaje-cdmx trabajo">
+                  <input id={`${fid}-tags`} className="input" value={tags} onChange={(e) => setTags(e.target.value)} autoComplete="off" />
+                </Field>
+                {kind !== 'transfer' ? (
+                  <div>
+                    <label className="flex min-h-[44px] items-center gap-3 font-medium">
+                      <input type="checkbox" className="h-5 w-5 accent-[#3d5cf5]" checked={splitOn} onChange={(e) => setSplitOn(e.target.checked)} />
+                      Dividir en varias categorías
+                    </label>
+                    {splitOn ? (
+                      <div className="mt-2 flex flex-col gap-2">
+                        {splits.map((r, i) => (
+                          <div key={r.key} className="flex items-center gap-2">
+                            <div className="flex-1">
+                              <CategorySelect
+                                value={r.categoryId}
+                                onChange={(v) => setSplits(splits.map((x) => (x.key === r.key ? { ...x, categoryId: v } : x)))}
+                                categories={data.categories}
+                                kind={catKind}
+                                allowNone
+                                noneLabel="Categoría"
+                              />
+                            </div>
+                            <div className="w-[42%]">
+                              <AmountInput
+                                value={r.amount}
+                                onChange={(v) => setSplits(splits.map((x) => (x.key === r.key ? { ...x, amount: v } : x)))}
+                                currency={from?.currency}
+                                ariaLabel={`Monto de la división ${i + 1}`}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              className="icon-btn shrink-0"
+                              aria-label={`Quitar división ${i + 1}`}
+                              disabled={splits.length <= 2}
+                              onClick={() => setSplits(splits.filter((x) => x.key !== r.key))}
+                            >
+                              <X size={18} aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                        <div className="flex items-center justify-between gap-2">
+                          <button type="button" className="btn btn-soft btn-sm" onClick={() => setSplits([...splits, { key: uid(6), amount: amount && splitSum < amount ? amount - splitSum : null }])}>
+                            <Plus size={16} aria-hidden="true" /> Agregar división
+                          </button>
+                          {amount ? (
+                            <span className={`text-sm ${splitSum === amount ? 'text-pos' : 'text-mute'}`}>
+                              {money(splitSum)} de {money(amount)}
+                            </span>
+                          ) : null}
+                        </div>
+                        {err('splits') ? (
+                          <p className="text-[13px] font-medium text-neg" role="alert">
+                            {err('splits')}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <Field label="Nota" htmlFor={`${fid}-note`}>
+            <input id={`${fid}-note`} className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
+          </Field>
+        )}
+        {tried && !valid ? (
+          <p className="sr-only" role="alert">
+            Revisa los campos marcados.
+          </p>
+        ) : null}
+      </form>
+    </Sheet>
+  )
+}
+
+function convertSafe(cents: number, from: string, to: string, base: string, rates: Record<string, number>): number | null {
+  const inBase = convert(cents, from, base, rates)
+  if (to === base) return inBase
+  const r = rates[to]
+  if (!r) return null
+  return Math.round(inBase / r)
+}

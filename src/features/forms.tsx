@@ -1,0 +1,885 @@
+import { useId, useState } from 'react'
+import { Archive, ArchiveRestore, Scale, Trash2 } from 'lucide-react'
+import type { Account, AccountType, Budget, Category, ColorKey, Goal, GoalKind, Recurring, Tx } from '../data/types'
+import { store, useData } from '../data/store'
+import { openSheet, useDerived } from '../app/state'
+import { Sheet } from '../ui/Sheet'
+import { AmountInput, Field, Segmented, Toggle } from '../ui/Field'
+import { AccountSelect, CategorySelect, ColorPicker, IconPicker } from '../ui/pickers'
+import { Tile } from '../ui/bits'
+import { Money, useMoney } from '../ui/Money'
+import { toast } from '../ui/toast'
+import { ACCOUNT_TYPES, accountTypeInfo, FLEX_LABEL, FREQ_LABEL, GOAL_COLORS, GROUP_LABEL, isDebtType } from '../data/defaults'
+import { CURRENCIES } from '../lib/money'
+import { addDays, addMonths, fmtDay, fmtPeriod, type ISODate } from '../lib/dates'
+import { norm, uid } from '../lib/text'
+import { averages, budgetAmount, goalMonthly, goalSaved, niceRound } from '../engine/finance'
+import { monthlyEquivalent } from '../engine/recurring'
+import type { Freq } from '../data/types'
+
+const nextOrder = (items: { order: number }[]) => items.reduce((m, x) => Math.max(m, x.order), -1) + 1
+
+function SaveBar({ onSave, label = 'Guardar', left, disabled }: { onSave?: () => void; label?: string; left?: React.ReactNode; disabled?: boolean }) {
+  return (
+    <div className="flex items-center gap-2">
+      {left}
+      <button type={onSave ? 'button' : 'submit'} className="btn btn-primary ml-auto min-w-[120px]" onClick={onSave} disabled={disabled}>
+        {label}
+      </button>
+    </div>
+  )
+}
+
+// --- Account ------------------------------------------------------------------------------
+
+export function AccountSheet({ account, onClose }: { account?: Account; onClose: () => void }) {
+  const data = useData()
+  const { ctx, bal, today } = useDerived()
+  const fid = useId()
+  const [name, setName] = useState(account?.name ?? '')
+  const [type, setType] = useState<AccountType>(account?.type ?? 'checking')
+  const [currency, setCurrency] = useState(account?.currency ?? ctx.s.baseCurrency)
+  const [balance, setBalance] = useState<number | null>(account ? Math.abs(account.opening) : null)
+  const [openingDate, setOpeningDate] = useState<ISODate>(account?.openingDate ?? today)
+  const [color, setColor] = useState<ColorKey>(account?.color ?? (['blue', 'teal', 'orange', 'sky', 'pink', 'yellow', 'green'] as ColorKey[])[data.accounts.length % 7])
+  const [icon, setIcon] = useState(account?.icon ?? accountTypeInfo('checking').icon)
+  const [iconTouched, setIconTouched] = useState(!!account)
+  const [creditLimit, setCreditLimit] = useState<number | null>(account?.creditLimit ?? null)
+  const [apr, setApr] = useState(account?.apr !== undefined ? String(account.apr) : '')
+  const [minPayment, setMinPayment] = useState<number | null>(account?.minPayment ?? null)
+  const [dueDay, setDueDay] = useState(account?.dueDay ? String(account.dueDay) : '')
+  const [tried, setTried] = useState(false)
+  const debt = isDebtType(type)
+  const used = account ? data.txs.some((t) => t.accountId === account.id || t.toAccountId === account.id) : false
+  const nameErr = tried && !name.trim() ? 'Ponle un nombre.' : undefined
+
+  const pickType = (t: AccountType) => {
+    setType(t)
+    if (!iconTouched) setIcon(accountTypeInfo(t).icon)
+  }
+
+  const save = () => {
+    setTried(true)
+    if (!name.trim()) return
+    const info = accountTypeInfo(type)
+    const aprN = Number(apr.replace(',', '.'))
+    const dueN = Number(dueDay)
+    const a: Account = {
+      id: account?.id ?? uid(),
+      name: name.trim().slice(0, 40),
+      type,
+      currency,
+      opening: (debt ? -1 : 1) * (balance ?? 0),
+      openingDate,
+      color,
+      icon,
+      liquid: info.liquid,
+      order: account?.order ?? nextOrder(data.accounts),
+      createdAt: account?.createdAt ?? Date.now(),
+    }
+    if (account?.archived) a.archived = true
+    if (type === 'credit' && creditLimit) a.creditLimit = creditLimit
+    if (debt && Number.isFinite(aprN) && aprN > 0) a.apr = Math.min(300, aprN)
+    if (debt && minPayment) a.minPayment = minPayment
+    if (debt && dueN >= 1 && dueN <= 31) a.dueDay = Math.round(dueN)
+    store.upsert('accounts', a)
+    toast(account ? 'Cuenta actualizada' : `Cuenta «${a.name}» creada`)
+    onClose()
+  }
+
+  const archive = () => {
+    if (!account) return
+    const next: Account = { ...account, archived: !account.archived }
+    if (!next.archived) delete next.archived
+    store.upsert('accounts', next)
+    toast(next.archived ? 'Cuenta archivada' : 'Cuenta restaurada', { action: { label: 'Deshacer', run: () => store.upsert('accounts', account) } })
+    onClose()
+  }
+  const del = () => {
+    if (!account) return
+    store.remove('accounts', account.id)
+    toast('Cuenta eliminada', { action: { label: 'Deshacer', run: () => store.upsert('accounts', account) } })
+    onClose()
+  }
+
+  const current = account ? (bal.get(account.id) ?? 0) : 0
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={account ? 'Editar cuenta' : 'Nueva cuenta'}
+      footer={
+        <SaveBar
+          onSave={save}
+          left={
+            account ? (
+              used ? (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={archive}>
+                  {account.archived ? <ArchiveRestore size={16} aria-hidden="true" /> : <Archive size={16} aria-hidden="true" />}
+                  {account.archived ? 'Restaurar' : 'Archivar'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-danger btn-sm" onClick={del}>
+                  <Trash2 size={16} aria-hidden="true" /> Eliminar
+                </button>
+              )
+            ) : null
+          }
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {account ? (
+          <div className="flex items-center justify-between gap-3 rounded-[20px] bg-raised p-4">
+            <div>
+              <div className="eyebrow">{debt ? 'Debes hoy' : 'Saldo hoy'}</div>
+              <Money cents={debt ? -current : current} currency={account.currency} className="text-[22px] font-semibold" />
+            </div>
+            <button type="button" className="btn btn-soft btn-sm bg-surface" onClick={() => openSheet({ kind: 'adjust', account })}>
+              <Scale size={16} aria-hidden="true" /> Ajustar saldo
+            </button>
+          </div>
+        ) : null}
+        <Field label="Nombre" htmlFor={`${fid}-n`} error={nameErr}>
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. BBVA débito, Efectivo, Nu…" maxLength={40} autoFocus={!account} />
+        </Field>
+        <fieldset>
+          <legend className="label">Tipo</legend>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {ACCOUNT_TYPES.map((t) => (
+              <button key={t.id} type="button" aria-pressed={type === t.id} onClick={() => pickType(t.id)} className="chip h-auto min-h-[44px] justify-start rounded-[12px] py-2">
+                <Tile icon={t.icon} color={type === t.id ? color : 'gray'} size={28} />
+                <span className="whitespace-normal text-left leading-tight">{t.label}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label={debt ? (account ? 'Deuda inicial' : 'Cuánto debes hoy') : account ? 'Saldo inicial' : 'Saldo actual'} htmlFor={`${fid}-b`} hint={account ? 'Para corregir el saldo de hoy usa Ajustar saldo.' : undefined}>
+            <AmountInput id={`${fid}-b`} value={balance} onChange={setBalance} currency={currency} />
+          </Field>
+          <Field label="Moneda" htmlFor={`${fid}-c`} hint={used ? 'No se puede cambiar porque ya tiene movimientos.' : undefined}>
+            <select id={`${fid}-c`} className="input" value={currency} onChange={(e) => setCurrency(e.target.value)} disabled={used}>
+              {CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} · {c.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        {account ? (
+          <Field label="Fecha del saldo inicial" htmlFor={`${fid}-od`}>
+            <input id={`${fid}-od`} type="date" className="input" value={openingDate} max={today} onChange={(e) => e.target.value && setOpeningDate(e.target.value)} />
+          </Field>
+        ) : null}
+        {debt ? (
+          <div className="grid grid-cols-2 gap-4">
+            {type === 'credit' ? (
+              <Field label="Límite de crédito" htmlFor={`${fid}-l`}>
+                <AmountInput id={`${fid}-l`} value={creditLimit} onChange={setCreditLimit} currency={currency} />
+              </Field>
+            ) : null}
+            <Field label="Tasa anual (%)" htmlFor={`${fid}-apr`} hint="Busca «CAT» o «tasa de interés» en tu estado de cuenta.">
+              <input id={`${fid}-apr`} className="input num" inputMode="decimal" value={apr} onChange={(e) => setApr(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Ej. 45" />
+            </Field>
+            <Field label="Pago mínimo" htmlFor={`${fid}-min`}>
+              <AmountInput id={`${fid}-min`} value={minPayment} onChange={setMinPayment} currency={currency} />
+            </Field>
+            <Field label="Día de pago" htmlFor={`${fid}-due`}>
+              <input id={`${fid}-due`} className="input num" inputMode="numeric" value={dueDay} onChange={(e) => setDueDay(e.target.value.replace(/\D/g, '').slice(0, 2))} placeholder="Ej. 15" />
+            </Field>
+          </div>
+        ) : null}
+        <ColorPicker value={color} onChange={setColor} />
+        <details>
+          <summary className="flex min-h-[44px] cursor-pointer items-center font-semibold">Cambiar ícono</summary>
+          <div className="mt-2">
+            <IconPicker
+              value={icon}
+              color={color}
+              onChange={(v) => {
+                setIcon(v)
+                setIconTouched(true)
+              }}
+            />
+          </div>
+        </details>
+      </div>
+    </Sheet>
+  )
+}
+
+// --- Adjust balance -----------------------------------------------------------------------------
+
+export function AdjustSheet({ account, onClose }: { account: Account; onClose: () => void }) {
+  const { bal, today } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const debt = isDebtType(account.type)
+  const current = bal.get(account.id) ?? 0
+  const [real, setReal] = useState<number | null>(Math.abs(current))
+  const target = real === null ? null : debt ? -real : real
+  const diff = target === null ? 0 : target - current
+  const save = () => {
+    if (target === null) return
+    if (diff === 0) {
+      toast('El saldo ya coincide')
+      onClose()
+      return
+    }
+    const t: Tx = { id: uid(), date: today, amount: diff, type: 'adjust', accountId: account.id, payee: 'Ajuste de saldo', source: 'manual', createdAt: Date.now() }
+    store.saveTx(t)
+    toast('Saldo ajustado', { action: { label: 'Deshacer', run: () => store.removeTx(t) } })
+    onClose()
+  }
+  return (
+    <Sheet open onClose={onClose} title={`Ajustar ${account.name}`} subtitle="Escribe lo que dice tu banco hoy. Guardamos la diferencia como un ajuste." footer={<SaveBar onSave={save} label="Ajustar" />}>
+      <div className="flex flex-col gap-4">
+        <Field label={debt ? 'Debes hoy' : 'Saldo real hoy'} htmlFor={`${fid}-r`}>
+          <AmountInput id={`${fid}-r`} value={real} onChange={setReal} currency={account.currency} large autoFocus />
+        </Field>
+        <p className="text-sm text-mute" aria-live="polite">
+          {diff === 0 ? 'Sin diferencia.' : `Diferencia: ${diff > 0 ? '+' : ''}${money(diff, { currency: account.currency })}`}
+        </p>
+      </div>
+    </Sheet>
+  )
+}
+
+// --- Goals -------------------------------------------------------------------------------------
+
+const GOAL_KINDS: { id: GoalKind; label: string; icon: string }[] = [
+  { id: 'emergency', label: 'Fondo de emergencia', icon: 'Umbrella' },
+  { id: 'travel', label: 'Viaje', icon: 'Plane' },
+  { id: 'purchase', label: 'Compra', icon: 'ShoppingBag' },
+  { id: 'home', label: 'Casa', icon: 'House' },
+  { id: 'education', label: 'Educación', icon: 'GraduationCap' },
+  { id: 'custom', label: 'Otra', icon: 'Target' },
+]
+
+export function GoalSheet({ goal, onClose }: { goal?: Goal; onClose: () => void }) {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const [name, setName] = useState(goal?.name ?? '')
+  const [kind, setKind] = useState<GoalKind>(goal?.kind ?? 'emergency')
+  const [target, setTarget] = useState<number | null>(goal?.target ?? null)
+  const [targetDate, setTargetDate] = useState<ISODate | ''>(goal?.targetDate ?? '')
+  const [monthly, setMonthly] = useState<number | null>(goal?.monthly ?? null)
+  const [color, setColor] = useState<ColorKey>(goal?.color ?? GOAL_COLORS[data.goals.length % GOAL_COLORS.length])
+  const [icon, setIcon] = useState(goal?.icon ?? 'Umbrella')
+  const [accountId, setAccountId] = useState<string | undefined>(goal?.accountId)
+  const [initial, setInitial] = useState<number | null>(null)
+  const [tried, setTried] = useState(false)
+  const avg = averages(ctx, 3)
+  const suggestedEmergency = avg.needs > 0 ? niceRound(avg.needs * 3) : 0
+  const errs = { name: !name.trim() ? 'Ponle un nombre.' : '', target: !target ? 'Escribe cuánto quieres juntar.' : '' }
+  const preview: Goal = {
+    id: 'x',
+    name,
+    kind,
+    target: target ?? 0,
+    targetDate: targetDate || undefined,
+    monthly: monthly ?? undefined,
+    icon,
+    color,
+    contributions: goal?.contributions ?? (initial ? [{ id: 'i', date: today, amount: initial }] : []),
+    order: 0,
+    createdAt: 0,
+  }
+  const perMonth = target ? goalMonthly(preview, today) : 0
+
+  const pickKind = (k: GoalKind) => {
+    setKind(k)
+    const info = GOAL_KINDS.find((g) => g.id === k)
+    if (info) setIcon(info.icon)
+    if (!name.trim() || GOAL_KINDS.some((g) => g.label === name)) setName(k === 'custom' ? '' : (info?.label ?? ''))
+    if (k === 'emergency' && !target && suggestedEmergency) setTarget(suggestedEmergency)
+  }
+
+  const save = () => {
+    setTried(true)
+    if (errs.name || errs.target || !target) return
+    const g: Goal = {
+      id: goal?.id ?? uid(),
+      name: name.trim().slice(0, 48),
+      kind,
+      target,
+      icon,
+      color,
+      contributions: goal?.contributions ?? (initial ? [{ id: uid(8), date: today, amount: initial, note: 'Saldo inicial' }] : []),
+      order: goal?.order ?? nextOrder(data.goals),
+      createdAt: goal?.createdAt ?? Date.now(),
+    }
+    if (targetDate) g.targetDate = targetDate
+    if (monthly) g.monthly = monthly
+    if (accountId) g.accountId = accountId
+    if (goal?.archived) g.archived = true
+    store.upsert('goals', g)
+    toast(goal ? 'Meta actualizada' : 'Meta creada')
+    onClose()
+  }
+  const archive = () => {
+    if (!goal) return
+    const next: Goal = { ...goal, archived: !goal.archived }
+    if (!next.archived) delete next.archived
+    store.upsert('goals', next)
+    toast(next.archived ? 'Meta archivada' : 'Meta restaurada', { action: { label: 'Deshacer', run: () => store.upsert('goals', goal) } })
+    onClose()
+  }
+  const del = () => {
+    if (!goal) return
+    store.remove('goals', goal.id)
+    toast('Meta eliminada', { action: { label: 'Deshacer', run: () => store.upsert('goals', goal) } })
+    onClose()
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={goal ? 'Editar meta' : 'Nueva meta'}
+      footer={
+        <SaveBar
+          onSave={save}
+          left={
+            goal ? (
+              <>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={archive}>
+                  {goal.archived ? 'Restaurar' : 'Archivar'}
+                </button>
+                <button type="button" className="btn btn-danger btn-sm" onClick={del} aria-label="Eliminar meta">
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+              </>
+            ) : null
+          }
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <fieldset>
+          <legend className="label">¿Para qué ahorras?</legend>
+          <div className="flex flex-wrap gap-2">
+            {GOAL_KINDS.map((k) => (
+              <button key={k.id} type="button" className="chip" aria-pressed={kind === k.id} onClick={() => pickKind(k.id)}>
+                {k.label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Viaje a Oaxaca…" maxLength={48} />
+        </Field>
+        <Field
+          label="Meta"
+          htmlFor={`${fid}-t`}
+          error={tried ? errs.target : undefined}
+          hint={
+            kind === 'emergency' && suggestedEmergency ? (
+              <span>
+                Sugerido: 3 meses de tus gastos básicos ({money(suggestedEmergency)}).{' '}
+                <button type="button" className="link" onClick={() => setTarget(suggestedEmergency)}>
+                  Usar
+                </button>
+              </span>
+            ) : undefined
+          }
+        >
+          <AmountInput id={`${fid}-t`} value={target} onChange={setTarget} large />
+        </Field>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Fecha objetivo (opcional)" htmlFor={`${fid}-d`}>
+            <input id={`${fid}-d`} type="date" className="input" value={targetDate} min={addDays(today, 1)} onChange={(e) => setTargetDate(e.target.value)} />
+          </Field>
+          <Field label="Aporte mensual (opcional)" htmlFor={`${fid}-m`} hint={perMonth && !monthly ? `Necesitas ${money(perMonth)} al mes para llegar.` : undefined}>
+            <AmountInput id={`${fid}-m`} value={monthly} onChange={setMonthly} />
+          </Field>
+        </div>
+        {!goal ? (
+          <Field label="Ya tengo ahorrado (opcional)" htmlFor={`${fid}-i`}>
+            <AmountInput id={`${fid}-i`} value={initial} onChange={setInitial} />
+          </Field>
+        ) : null}
+        <Field label="Cuenta donde la guardas (opcional)" htmlFor={`${fid}-a`} hint="Así puedes mover dinero a esa cuenta al aportar.">
+          <AccountSelect id={`${fid}-a`} value={accountId} onChange={setAccountId} accounts={data.accounts.filter((a) => !isDebtType(a.type))} allowNone noneLabel="Sin cuenta" />
+        </Field>
+        <ColorPicker value={color} onChange={setColor} />
+        <details>
+          <summary className="flex min-h-[44px] cursor-pointer items-center font-semibold">Cambiar ícono</summary>
+          <div className="mt-2">
+            <IconPicker value={icon} color={color} onChange={setIcon} />
+          </div>
+        </details>
+      </div>
+    </Sheet>
+  )
+}
+
+export function ContributeSheet({ goal, onClose }: { goal: Goal; onClose: () => void }) {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const saved = goalSaved(goal)
+  const [dir, setDir] = useState<'in' | 'out'>('in')
+  const [amount, setAmount] = useState<number | null>(goalMonthly(goal, today) || null)
+  const [date, setDate] = useState<ISODate>(today)
+  const [note, setNote] = useState('')
+  const linked = goal.accountId ? ctx.acc.get(goal.accountId) : undefined
+  const sources = data.accounts.filter((a) => !a.archived && a.liquid && a.id !== goal.accountId)
+  const [fromId, setFromId] = useState<string | undefined>(linked ? sources[0]?.id : undefined)
+  const [tried, setTried] = useState(false)
+  const err = !amount ? 'Escribe un monto.' : dir === 'out' && amount > saved ? `Solo hay ${money(saved)} en esta meta.` : ''
+
+  const save = () => {
+    setTried(true)
+    if (err || !amount) return
+    const signed = dir === 'in' ? amount : -amount
+    const next: Goal = { ...goal, contributions: [...goal.contributions, { id: uid(8), date, amount: signed, ...(note.trim() ? { note: note.trim().slice(0, 120) } : {}) }] }
+    let tx: Tx | undefined
+    if (linked && fromId) {
+      tx = {
+        id: uid(),
+        date,
+        amount,
+        type: 'transfer',
+        accountId: dir === 'in' ? fromId : linked.id,
+        toAccountId: dir === 'in' ? linked.id : fromId,
+        payee: dir === 'in' ? `Ahorro: ${goal.name}` : `Retiro: ${goal.name}`,
+        source: 'manual',
+        createdAt: Date.now(),
+      }
+    }
+    store.bulk({ lists: [{ kind: 'goals', item: next }], txs: tx ? [tx] : [] })
+    const done = saved < goal.target && saved + signed >= goal.target
+    toast(done ? `¡Completaste «${goal.name}»!` : dir === 'in' ? `Aportaste ${money(amount)}` : `Retiraste ${money(amount)}`, {
+      action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'goals', item: goal }], removeTxs: tx ? [tx] : [] }) },
+    })
+    onClose()
+  }
+
+  return (
+    <Sheet open onClose={onClose} title={goal.name} subtitle={`${money(saved)} de ${money(goal.target)}`} footer={<SaveBar onSave={save} label={dir === 'in' ? 'Aportar' : 'Retirar'} />}>
+      <div className="flex flex-col gap-4">
+        <Segmented<'in' | 'out'>
+          label="Tipo"
+          value={dir}
+          onChange={setDir}
+          options={[
+            { value: 'in', label: 'Aportar' },
+            { value: 'out', label: 'Retirar' },
+          ]}
+        />
+        <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? err : undefined}>
+          <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} large autoFocus />
+        </Field>
+        {linked ? (
+          <Field label={dir === 'in' ? `Mover desde (a ${linked.name})` : `Regresar a (desde ${linked.name})`} htmlFor={`${fid}-f`} hint="Registra la transferencia entre tus cuentas al mismo tiempo.">
+            <AccountSelect id={`${fid}-f`} value={fromId} onChange={setFromId} accounts={sources} allowNone noneLabel="No registrar transferencia" />
+          </Field>
+        ) : null}
+        <div className="grid grid-cols-2 gap-4">
+          <Field label="Fecha" htmlFor={`${fid}-d`}>
+            <input id={`${fid}-d`} type="date" className="input" value={date} max={today} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          </Field>
+          <Field label="Nota" htmlFor={`${fid}-n`}>
+            <input id={`${fid}-n`} className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={120} />
+          </Field>
+        </div>
+        {goal.contributions.length ? (
+          <div>
+            <div className="label">Historial</div>
+            <ul className="divide-y divide-divider">
+              {[...goal.contributions]
+                .sort((a, b) => (a.date < b.date ? 1 : -1))
+                .slice(0, 6)
+                .map((c) => (
+                  <li key={c.id} className="flex justify-between gap-3 py-2 text-sm">
+                    <span className="text-mute">
+                      {fmtDay(c.date, ctx.s.locale)}
+                      {c.note ? ` · ${c.note}` : ''}
+                    </span>
+                    <Money cents={c.amount} sign tone={c.amount < 0 ? 'neg' : 'none'} />
+                  </li>
+                ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </Sheet>
+  )
+}
+
+// --- Recurring ---------------------------------------------------------------------------------
+
+const FREQS = Object.keys(FREQ_LABEL) as Freq[]
+
+export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft?: Partial<Recurring>; onClose: () => void }) {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const src = rec ?? draft ?? {}
+  const [name, setName] = useState(src.name ?? '')
+  const [type, setType] = useState<'expense' | 'income'>(src.type ?? 'expense')
+  const [amount, setAmount] = useState<number | null>(src.amount ?? null)
+  const [freq, setFreq] = useState<Freq>(src.freq ?? 'monthly')
+  const [nextDate, setNextDate] = useState<ISODate>(src.nextDate ?? addMonths(today, 0))
+  const [accountId, setAccountId] = useState<string | undefined>(src.accountId ?? data.accounts.find((a) => !a.archived && a.liquid)?.id)
+  const [categoryId, setCategoryId] = useState<string | undefined>(src.categoryId ?? (src.type === 'income' ? 'salario' : undefined))
+  const [subscription, setSubscription] = useState(src.subscription ?? false)
+  const [trialEnds, setTrialEnds] = useState<ISODate | ''>(src.trialEnds ?? '')
+  const [remindDays, setRemindDays] = useState(src.remindDays ?? 2)
+  const [active, setActive] = useState(src.active ?? true)
+  const [tried, setTried] = useState(false)
+  const errs = { name: !name.trim() ? 'Ponle un nombre.' : '', amount: !amount ? 'Escribe el monto.' : '' }
+  const monthlyEq = amount ? monthlyEquivalent({ amount, freq } as Recurring) : 0
+
+  const save = () => {
+    setTried(true)
+    if (errs.name || errs.amount || !amount) return
+    const history = rec?.history?.length ? [...rec.history] : [{ date: today, amount }]
+    if (rec && rec.amount !== amount) history.push({ date: today, amount })
+    const r: Recurring = {
+      id: rec?.id ?? uid(),
+      name: name.trim().slice(0, 48),
+      type,
+      amount,
+      freq,
+      nextDate,
+      subscription: type === 'expense' && subscription,
+      history: history.slice(-12),
+      active,
+      remindDays,
+      createdAt: rec?.createdAt ?? Date.now(),
+    }
+    if (accountId) r.accountId = accountId
+    if (categoryId) r.categoryId = categoryId
+    if (r.subscription && trialEnds) r.trialEnds = trialEnds
+    store.upsert('recurring', r)
+    toast(rec ? 'Cambios guardados' : type === 'income' ? 'Ingreso fijo agregado' : subscription ? 'Suscripción agregada' : 'Pago fijo agregado')
+    onClose()
+  }
+  const del = () => {
+    if (!rec) return
+    store.remove('recurring', rec.id)
+    toast('Eliminado', { action: { label: 'Deshacer', run: () => store.upsert('recurring', rec) } })
+    onClose()
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={rec ? 'Editar recurrente' : type === 'income' ? 'Nuevo ingreso fijo' : 'Nuevo pago fijo'}
+      footer={
+        <SaveBar
+          onSave={save}
+          left={
+            rec ? (
+              <button type="button" className="btn btn-danger btn-sm" onClick={del}>
+                <Trash2 size={16} aria-hidden="true" /> Eliminar
+              </button>
+            ) : null
+          }
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Segmented<'expense' | 'income'>
+          label="Tipo"
+          value={type}
+          onChange={(v) => {
+            setType(v)
+            setCategoryId(v === 'income' ? 'salario' : undefined)
+          }}
+          options={[
+            { value: 'expense', label: 'Pago o suscripción' },
+            { value: 'income', label: 'Ingreso' },
+          ]}
+        />
+        <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, renta, luz'} maxLength={48} autoFocus={!rec && !draft} />
+        </Field>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? errs.amount : undefined} hint={monthlyEq && freq !== 'monthly' ? `≈ ${money(monthlyEq)} al mes` : undefined}>
+            <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} currency={ctx.acc.get(accountId ?? '')?.currency} />
+          </Field>
+          <Field label="Frecuencia" htmlFor={`${fid}-f`}>
+            <select id={`${fid}-f`} className="input" value={freq} onChange={(e) => setFreq(e.target.value as Freq)}>
+              {FREQS.map((f) => (
+                <option key={f} value={f}>
+                  {FREQ_LABEL[f]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={type === 'income' ? 'Próximo depósito' : 'Próximo cobro'} htmlFor={`${fid}-d`}>
+            <input id={`${fid}-d`} type="date" className="input" value={nextDate} onChange={(e) => e.target.value && setNextDate(e.target.value)} />
+          </Field>
+          <Field label="Cuenta" htmlFor={`${fid}-acc`}>
+            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={setAccountId} accounts={data.accounts} allowNone noneLabel="Sin cuenta" />
+          </Field>
+        </div>
+        <Field label="Categoría" htmlFor={`${fid}-c`}>
+          <CategorySelect id={`${fid}-c`} value={categoryId} onChange={setCategoryId} categories={data.categories} kind={type} allowNone />
+        </Field>
+        {type === 'expense' ? (
+          <>
+            <Toggle checked={subscription} onChange={setSubscription} label="Es una suscripción" description="Streaming, apps, gimnasio… Te avisamos si sube de precio." />
+            {subscription ? (
+              <Field label="Fin de la prueba gratis (opcional)" htmlFor={`${fid}-tr`} hint="Te recordamos antes de que empiecen a cobrarte.">
+                <input id={`${fid}-tr`} type="date" className="input" value={trialEnds} onChange={(e) => setTrialEnds(e.target.value)} />
+              </Field>
+            ) : null}
+          </>
+        ) : null}
+        <Field label="Recordarme" htmlFor={`${fid}-r`}>
+          <select id={`${fid}-r`} className="input" value={remindDays} onChange={(e) => setRemindDays(Number(e.target.value))}>
+            <option value={0}>El mismo día</option>
+            <option value={1}>1 día antes</option>
+            <option value={2}>2 días antes</option>
+            <option value={3}>3 días antes</option>
+            <option value={7}>1 semana antes</option>
+          </select>
+        </Field>
+        {rec ? <Toggle checked={active} onChange={setActive} label="Activo" description="Desactívalo si lo cancelaste; el historial se queda." /> : null}
+        {rec && rec.history.length > 1 ? (
+          <div>
+            <div className="label">Historial de precio</div>
+            <ul className="divide-y divide-divider text-sm">
+              {[...rec.history].reverse().map((h, i) => (
+                <li key={`${h.date}-${i}`} className="flex justify-between py-2">
+                  <span className="text-mute">{fmtDay(h.date, ctx.s.locale, true)}</span>
+                  <span className="num">{money(h.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </Sheet>
+  )
+}
+
+// --- Budget for one category -------------------------------------------------------------------
+
+export function BudgetSheet({ categoryId, onClose }: { categoryId: string; onClose: () => void }) {
+  const data = useData()
+  const { ctx, lines } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const cat = ctx.cat.get(categoryId)
+  const b = data.budgets[categoryId]
+  const key = ctx.period.key
+  const avg = averages(ctx, 3).byCat.get(categoryId) ?? 0
+  const line = lines.find((l) => l.cat.id === categoryId)
+  const [amount, setAmount] = useState<number | null>(b ? budgetAmount(b, key) : avg ? niceRound(avg) : null)
+  const [onlyThis, setOnlyThis] = useState(!!b?.overrides?.[key])
+  const [rollover, setRollover] = useState(b?.rollover ?? false)
+  if (!cat) return null
+
+  const save = () => {
+    const prev = b
+    let next: Budget
+    if (onlyThis && b) {
+      next = { ...b, overrides: { ...(b.overrides ?? {}), [key]: amount ?? 0 } }
+    } else {
+      next = { categoryId, amount: amount ?? 0 }
+      if (b?.overrides) {
+        const o = { ...b.overrides }
+        delete o[key]
+        if (Object.keys(o).length) next.overrides = o
+      }
+    }
+    if (rollover) next.rollover = true
+    store.upsert('budgets', next)
+    toast('Presupuesto guardado', { action: { label: 'Deshacer', run: () => (prev ? store.upsert('budgets', prev) : store.remove('budgets', categoryId)) } })
+    onClose()
+  }
+  const del = () => {
+    if (!b) return
+    store.remove('budgets', categoryId)
+    toast('Presupuesto quitado', { action: { label: 'Deshacer', run: () => store.upsert('budgets', b) } })
+    onClose()
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={cat.name}
+      subtitle={`Presupuesto · ${fmtPeriod(ctx.period, ctx.s.locale, ctx.s.startDay)}`}
+      footer={
+        <SaveBar
+          onSave={save}
+          left={
+            b ? (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={del}>
+                Quitar límite
+              </button>
+            ) : null
+          }
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-[12px] bg-raised p-3">
+            <div className="eyebrow">Llevas</div>
+            <Money cents={line?.spent ?? 0} className="text-lg font-semibold" />
+          </div>
+          <div className="rounded-[12px] bg-raised p-3">
+            <div className="eyebrow">Promedio mensual</div>
+            <Money cents={avg} className="text-lg font-semibold" />
+          </div>
+        </div>
+        <Field
+          label="Límite mensual"
+          htmlFor={`${fid}-a`}
+          hint={
+            avg ? (
+              <span>
+                Sugerido según tus últimos meses: {money(niceRound(avg))}.{' '}
+                <button type="button" className="link" onClick={() => setAmount(niceRound(avg))}>
+                  Usar
+                </button>
+              </span>
+            ) : undefined
+          }
+        >
+          <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} large autoFocus />
+        </Field>
+        {b ? <Toggle checked={onlyThis} onChange={setOnlyThis} label="Solo este periodo" description="Útil para meses con gastos especiales." /> : null}
+        <Toggle checked={rollover} onChange={setRollover} label="Acumular sobrante" description="Lo que no gastes pasa al siguiente periodo (y lo que te pases se descuenta)." />
+      </div>
+    </Sheet>
+  )
+}
+
+// --- Category --------------------------------------------------------------------------------------
+
+export function CategorySheet({ category, onClose }: { category?: Category; onClose: () => void }) {
+  const data = useData()
+  const fid = useId()
+  const [name, setName] = useState(category?.name ?? '')
+  const [kind, setKind] = useState<'expense' | 'income'>(category?.kind ?? 'expense')
+  const [group, setGroup] = useState<Category['group']>(category?.group ?? 'wants')
+  const [flex, setFlex] = useState<Category['flex']>(category?.flex ?? 'flexible')
+  const [icon, setIcon] = useState(category?.icon ?? 'Tags')
+  const [color, setColor] = useState<ColorKey>(category?.color ?? 'blue')
+  const [tried, setTried] = useState(false)
+  const dupe = data.categories.some((c) => c.id !== category?.id && c.kind === kind && norm(c.name) === norm(name))
+  const err = !name.trim() ? 'Ponle un nombre.' : dupe ? 'Ya tienes una categoría con ese nombre.' : ''
+  const rules = category ? data.rules.filter((r) => r.categoryId === category.id) : []
+
+  const save = () => {
+    setTried(true)
+    if (err) return
+    store.ensureCategories()
+    const slug = norm(name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'cat'
+    const c: Category = {
+      id: category?.id ?? `${slug}-${uid(4)}`,
+      name: name.trim().slice(0, 32),
+      kind,
+      group: kind === 'income' ? 'income' : group === 'income' ? 'wants' : group,
+      flex: kind === 'income' ? 'fixed' : flex,
+      icon,
+      color,
+      order: category?.order ?? nextOrder(data.categories),
+    }
+    if (category?.archived) c.archived = true
+    store.upsert('categories', c)
+    toast(category ? 'Categoría actualizada' : 'Categoría creada')
+    onClose()
+  }
+  const archive = () => {
+    if (!category) return
+    store.ensureCategories()
+    const next: Category = { ...category, archived: !category.archived }
+    if (!next.archived) delete next.archived
+    store.upsert('categories', next)
+    toast(next.archived ? 'Categoría archivada' : 'Categoría restaurada', { action: { label: 'Deshacer', run: () => store.upsert('categories', category) } })
+    onClose()
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={category ? 'Editar categoría' : 'Nueva categoría'}
+      footer={
+        <SaveBar
+          onSave={save}
+          left={
+            category ? (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={archive}>
+                {category.archived ? 'Restaurar' : 'Archivar'}
+              </button>
+            ) : null
+          }
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {!category ? (
+          <Segmented<'expense' | 'income'>
+            label="Tipo"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: 'expense', label: 'Gasto' },
+              { value: 'income', label: 'Ingreso' },
+            ]}
+          />
+        ) : null}
+        <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? err : undefined}>
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus={!category} />
+        </Field>
+        {kind === 'expense' ? (
+          <>
+            <fieldset>
+              <legend className="label">Grupo (para el método 50/30/20)</legend>
+              <div className="flex flex-wrap gap-2">
+                {(['needs', 'wants', 'savings'] as const).map((g) => (
+                  <button key={g} type="button" className="chip" aria-pressed={group === g} onClick={() => setGroup(g)}>
+                    {GROUP_LABEL[g]}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend className="label">Cómo se comporta</legend>
+              <div className="flex flex-wrap gap-2">
+                {(['fixed', 'flexible', 'nonmonthly'] as const).map((f) => (
+                  <button key={f} type="button" className="chip" aria-pressed={flex === f} onClick={() => setFlex(f)}>
+                    {FLEX_LABEL[f]}
+                  </button>
+                ))}
+              </div>
+              <p className="hint mt-1.5">Los fijos se apartan solos en «Disponible hoy»; los flexibles comparten tu límite del mes.</p>
+            </fieldset>
+          </>
+        ) : null}
+        <ColorPicker value={color} onChange={setColor} />
+        <IconPicker value={icon} color={color} onChange={setIcon} />
+        {rules.length ? (
+          <div>
+            <div className="label">Reglas</div>
+            <ul className="flex flex-wrap gap-2">
+              {rules.map((r) => (
+                <li key={r.id} className="badge">
+                  «{r.match}»
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </Sheet>
+  )
+}
