@@ -111,7 +111,7 @@ export const hasDirty = () => !!saved && Object.values(saved.dirty).some((d) => 
 // --- status, for the screens ------------------------------------------------------------------------
 
 export type SyncPhase = 'off' | 'starting' | 'syncing' | 'idle' | 'offline' | 'error'
-export type SyncAvailability = 'unknown' | 'checking' | 'yes' | 'no_server' | 'no_db' | 'offline'
+export type SyncAvailability = 'unknown' | 'checking' | 'yes' | 'no_server' | 'no_db' | 'db_partial' | 'offline'
 export interface SyncInfo {
   phase: SyncPhase
   last: number | null
@@ -165,7 +165,7 @@ export function initSync() {
 /** Whether this address has a sync server with its database. Checked once per visit unless asked again. */
 export async function checkAvailable(force = false): Promise<SyncAvailability> {
   if (!WEB) return 'no_server'
-  if (!force && (info.available === 'yes' || info.available === 'no_server' || info.available === 'no_db')) return info.available
+  if (!force && (info.available === 'yes' || info.available === 'no_server' || info.available === 'no_db' || info.available === 'db_partial')) return info.available
   setSyncInfo({ available: 'checking' })
   const a = await (await engine()).available()
   setSyncInfo({ available: a })

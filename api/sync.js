@@ -15,7 +15,7 @@
 //   {op:"pull", have:{doc:version}}         → {ok, vs:{doc:version}, docs:{doc:{v,d}}, more}
 //   {op:"push", docs:{doc:{base, d}}}       → {ok, results:{doc:{v} | {v, d, conflict:true} | {error}}}
 //   {op:"destroy"}                          → {ok}
-// GET /api/sync                             → {ok, configured}: whether the database is connected
+// GET /api/sync                             → {ok, configured, partial?}: whether the database is connected
 
 const MAX_BODY = 4_000_000
 const MAX_DOC = 900_000
@@ -215,7 +215,10 @@ async function destroy(cfg, vault) {
 // --- handlers -----------------------------------------------------------------------------------
 
 export async function GET() {
-  return json(200, { ok: true, configured: !!redisConfig() })
+  const configured = !!redisConfig()
+  // Names only, never values: a database connected in a form this function cannot use (no REST address or token).
+  const partial = !configured && Object.keys(process.env).some((k) => /(KV_URL|REDIS_URL|KV_REST_API_URL|KV_REST_API_TOKEN|UPSTASH_REDIS_REST_URL|UPSTASH_REDIS_REST_TOKEN)$/.test(k))
+  return json(200, { ok: true, configured, ...(partial ? { partial: true } : {}) })
 }
 
 export async function POST(request) {

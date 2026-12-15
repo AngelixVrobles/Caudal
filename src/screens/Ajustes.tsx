@@ -885,7 +885,9 @@ function SyncPrefs({ ask }: { ask: (r: ConfirmReq) => void }) {
             {sync.available === 'offline'
               ? 'Sin conexión. Conéctate a internet para activar la sincronización.'
               : sync.available === 'no_db'
-                ? 'Falta la base de datos. En Vercel, abre tu proyecto, ve a Storage, conecta Upstash for Redis (es gratis) y vuelve a publicar.'
+                ? `Esta dirección (${location.host}) todavía no ve la base de datos. En Vercel, abre el proyecto de esta misma dirección, ve a Storage y conecta Upstash for Redis (es gratis). Después, en Deployments, abre el menú «…» del último y elige Redeploy.`
+                : sync.available === 'db_partial'
+                  ? `Esta dirección (${location.host}) tiene una base de datos, pero le faltan la dirección y la clave REST de Upstash (KV_REST_API_URL y KV_REST_API_TOKEN). En Vercel, ve a Storage, abre la base de datos, elige «Connect Project» con este proyecto y todos los entornos, y luego haz Redeploy.`
                 : 'Para sincronizar, publica Caudal en tu propia cuenta de Vercel con una base de datos Upstash; las dos son gratis. Mientras tanto, pasa tus datos con un respaldo.'}
           </p>
           <button type="button" className="btn btn-soft btn-sm" onClick={() => void checkAvailable(true)}>
