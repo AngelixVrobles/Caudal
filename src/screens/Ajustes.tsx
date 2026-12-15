@@ -7,7 +7,8 @@ import type { BudgetMethod, Category, Rule, Settings, Theme } from '../data/type
 import { store, useData, useSettings, useStatus } from '../data/store'
 import { openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
 import { useAI, aiAvailable } from '../features/ai'
-import { useDesktop } from '../features/desktop'
+import { installDesktop, useDesktop } from '../features/desktop'
+import { canFullscreen, toggleFullscreen, useFullscreen } from '../features/fullscreen'
 import { saveFile, savedMessage, txsCsv } from '../features/files'
 import { clearPin, lockNow, pinSupported, usePinOn } from '../features/pin'
 import { PinSetupSheet } from '../features/PinLock'
@@ -257,6 +258,8 @@ function BudgetPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) =>
 
 function Look({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
   const ui = useUI()
+  const full = useFullscreen()
+  const dk = useDesktop()
   return (
     <Section id="apariencia" title="Apariencia">
       <Row label="Tema">
@@ -274,6 +277,16 @@ function Look({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }
       <div className="border-t border-divider pt-3">
         <Toggle checked={ui.privacy} onChange={togglePrivacy} label="Ocultar montos" description="Difumina las cifras hasta que pases el cursor o las toques. Atajo: P." />
       </div>
+      {canFullscreen() && !dk.inApp ? (
+        <div className="border-t border-divider pt-3">
+          <Toggle
+            checked={full}
+            onChange={() => void toggleFullscreen()}
+            label="Pantalla completa"
+            description="Oculta la barra de Claude y la del navegador. Sal con Esc o con este mismo botón. Atajo: F."
+          />
+        </div>
+      ) : null}
     </Section>
   )
 }
@@ -453,17 +466,7 @@ function DesktopPrefs() {
   const dk = useDesktop()
   if (!dk.d || (dk.install === 'unavailable' && !dk.inApp)) return null
   const d = dk.d
-  const install = async () => {
-    try {
-      const r = await d.install.request()
-      if (r === 'installed') {
-        dk.setInstall('installed')
-        toast('Caudal quedó instalada en tu computadora')
-      } else if (r === 'failed') toast('No se pudo instalar. Intenta de nuevo.', { tone: 'error' })
-    } catch {
-      toast('No se pudo instalar. Intenta de nuevo.', { tone: 'error' })
-    }
-  }
+  const install = () => installDesktop(d, () => dk.setInstall('installed'))
   const ask = async (name: 'notifications' | 'menu-bar') => {
     if (!d.permissions) return
     try {
@@ -478,7 +481,7 @@ function DesktopPrefs() {
     { name: 'menu-bar', label: 'Total en la barra de menús', hint: 'Tu «Disponible hoy» siempre a la vista.' },
   ]
   return (
-    <Section id="escritorio" title="App de escritorio" sub="Caudal en tu Dock o barra de tareas, con su ícono y avisos.">
+    <Section id="escritorio" title="App de escritorio" sub="Caudal en su propia ventana, sin la barra de Claude, con su ícono en el Dock o la barra de tareas.">
       {dk.inApp ? (
         d.permissions ? (
           perms.map((p) => {
