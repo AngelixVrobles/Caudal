@@ -34,7 +34,7 @@ function QuickActions() {
   const voice = useDictationAvailable()
   const acts = [
     { label: 'Agregar', Icon: Plus, run: () => openSheet({ kind: 'capture' }), primary: true },
-    ...(ai.state !== 'off' ? [{ label: 'Factura', Icon: Camera, run: () => openSheet({ kind: 'capture', mode: 'photo' }), primary: false }] : []),
+    ...(ai.offer ? [{ label: 'Factura', Icon: Camera, run: () => openSheet({ kind: 'capture', mode: 'photo' }), primary: false }] : []),
     ...(voice ? [{ label: 'Dictar', Icon: Mic, run: () => openSheet({ kind: 'capture', mode: 'voice' }), primary: false }] : []),
     { label: 'Transferir', Icon: ArrowLeftRight, run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), primary: false },
     { label: '¿Me alcanza?', Icon: Calculator, run: () => openSheet({ kind: 'simulate' }), primary: false },

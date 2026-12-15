@@ -10,8 +10,8 @@ import { WEB } from '../app/target'
 // --- availability --------------------------------------------------------------------
 
 type AiState = 'unknown' | 'ready' | 'off'
-// The web app runs outside Claude: no AI, known from the start.
-let state: AiState = WEB ? 'off' : 'unknown'
+// The web app runs outside Claude: AI only with the person's own Anthropic key, known from the start.
+let state: AiState = WEB ? (savedKey() ? 'unknown' : 'off') : 'unknown'
 let sampleFn: SampleFn | null = null
 let images = false
 let tools = false
@@ -21,7 +21,71 @@ const setState = (s: AiState) => {
   for (const f of subs) f()
 }
 
+// --- the web app's key ------------------------------------------------------------------------
+// Kept in this browser only: never in the synced data, never in backups.
+
+const KEY = 'caudal:anthropic-key'
+
+function savedKey(): string | null {
+  try {
+    return localStorage.getItem(KEY)
+  } catch {
+    return null
+  }
+}
+
+/** Saves (or, with null, forgets) the key on this device and turns AI on or off to match. */
+export async function setApiKey(key: string | null): Promise<boolean> {
+  try {
+    if (key) localStorage.setItem(KEY, key)
+    else localStorage.removeItem(KEY)
+  } catch {
+    return false
+  }
+  await initAI()
+  return true
+}
+
+const keyHint = () => savedKey()?.slice(-4) ?? null
+
+/** The saved key's last four characters, to show which one is in use; null without a key. */
+export function useKeyHint(): string | null {
+  // The hint itself is the snapshot: read in render, the stored key would be read once and kept.
+  return useSyncExternalStore((f) => {
+    subs.add(f)
+    return () => subs.delete(f)
+  }, keyHint)
+}
+
+/** Checks a key with Anthropic before saving it. Nothing is spent. */
+export async function checkApiKey(key: string) {
+  const { checkKey } = await import('./claudeApi')
+  return checkKey(key)
+}
+
+if (WEB)
+  window.addEventListener('storage', (e) => {
+    if (e.key === KEY) void initAI()
+  })
+
 export async function initAI() {
+  if (WEB) {
+    const key = savedKey()
+    if (!key) {
+      sampleFn = null
+      return setState('off')
+    }
+    try {
+      const { makeSample } = await import('./claudeApi')
+      sampleFn = makeSample(key)
+    } catch {
+      sampleFn = null
+      return setState('off')
+    }
+    images = true
+    tools = true
+    return setState('ready')
+  }
   const s = await use<SampleFn>('sample')
   sampleFn = s
   if (!s) return setState('off')
@@ -35,8 +99,12 @@ export async function initAI() {
   setState('ready')
 }
 
-/** What AI can do here. `byUser` means the person switched it off in Ajustes; the view itself may still allow it. */
-export function useAI(): { state: AiState; images: boolean; tools: boolean; byUser: boolean } {
+/**
+ * What AI can do here. `byUser` means the person switched it off in Ajustes; the view itself may still allow it.
+ * `needsKey`: the web app has no Anthropic key yet. `offer`: show the photo and bank-text actions (they lead to
+ * connecting the key when it is missing).
+ */
+export function useAI(): { state: AiState; images: boolean; tools: boolean; byUser: boolean; needsKey: boolean; offer: boolean } {
   const st = useSyncExternalStore(
     (f) => {
       subs.add(f)
@@ -45,7 +113,8 @@ export function useAI(): { state: AiState; images: boolean; tools: boolean; byUs
     () => state,
   )
   const byUser = useSettings().ai === false
-  return { state: byUser ? 'off' : st, images, tools, byUser }
+  const needsKey = WEB && !sampleFn && st === 'off'
+  return { state: byUser ? 'off' : st, images, tools, byUser, needsKey, offer: !byUser && (st !== 'off' || needsKey) }
 }
 
 /** Whether this view can sample at all, whatever the person's setting. */
@@ -88,6 +157,20 @@ export function aiError(e: unknown): string {
       return 'Es demasiado texto. Pega una parte a la vez.'
     case 'empty_completion':
       return 'No hubo respuesta. Intenta con algo más concreto.'
+    case 'bad_key':
+      return 'Tu clave de Anthropic no funciona. Revísala en Ajustes.'
+    case 'no_credit':
+      return 'Tu cuenta de Anthropic no tiene saldo. Recárgala en la consola de Anthropic y vuelve a intentar.'
+    case 'spend_limit':
+      return 'Llegaste al límite de gasto mensual de tu cuenta de Anthropic.'
+    case 'no_access':
+      return 'Tu clave de Anthropic no tiene acceso a este modelo de Claude. Revisa sus permisos en la consola.'
+    case 'overloaded':
+      return 'Claude está muy ocupado ahora mismo. Intenta de nuevo en un momento.'
+    case 'offline':
+      return 'Sin conexión. La IA necesita internet; todo lo demás sigue funcionando.'
+    case 'bad_request':
+      return 'Anthropic no aceptó la solicitud. Revisa que tu cuenta de la consola tenga saldo e intenta de nuevo.'
     default:
       return 'No se pudo completar. Revisa tu conexión e intenta de nuevo.'
   }
@@ -128,6 +211,44 @@ function validCat(data: AppData, id: unknown, type: 'expense' | 'income', payee:
   return guessCategory(data, payee, type).id
 }
 
+// --- reply shapes ---------------------------------------------------------------------------
+// The web app sends these to the API, which then holds Claude's reply to them. Inside Claude the prompt alone describes the shape.
+
+const nullable = (type: string) => ({ anyOf: [{ type }, { type: 'null' }] })
+const obj = (properties: Record<string, unknown>) => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+})
+
+const RECEIPT_SCHEMA = obj({
+  comercio: { type: 'string' },
+  fecha: nullable('string'),
+  total: nullable('number'),
+  moneda: nullable('string'),
+  categoria: nullable('string'),
+  articulos: { type: 'array', items: obj({ nombre: { type: 'string' }, importe: { type: 'number' } }) },
+})
+
+const BANK_SCHEMA = obj({
+  movimientos: {
+    type: 'array',
+    items: obj({
+      fecha: { type: 'string' },
+      monto: { type: 'number' },
+      tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
+      comercio: { type: 'string' },
+      categoria: nullable('string'),
+      cuenta: nullable('string'),
+    }),
+  },
+})
+
+const CATEGORIZE_SCHEMA = obj({
+  asignaciones: { type: 'array', items: obj({ id: { type: 'string' }, categoria: { type: 'string' } }) },
+})
+
 // --- receipt photo ------------------------------------------------------------------------------
 
 export async function readReceipt(file: Blob, data: AppData, s: Settings, today: ISODate, signal: AbortSignal): Promise<Draft> {
@@ -138,8 +259,8 @@ Hoy es ${today}. Moneda habitual: ${s.baseCurrency}.
 Categorías disponibles (usa el id exacto): ${catList(data, 'expense')}.
 Responde solo JSON con esta forma:
 {"comercio": string, "fecha": "YYYY-MM-DD" o null, "total": number o null, "moneda": "código ISO 4217" o null, "categoria": id o null, "articulos": [{"nombre": string, "importe": number}]}
-Reglas: total es lo pagado en total (con impuestos y propina si aparecen), número con punto decimal. Máximo 12 artículos. Si la imagen no es un comprobante, responde {"comercio": "", "total": null}.`
-  const r = await sample.json<Record<string, unknown>>(prompt, { images: file, signal, modelTier: 'default' })
+Reglas: total es lo pagado en total (con impuestos y propina si aparecen), número con punto decimal. Máximo 12 artículos. Si la imagen no es un comprobante, deja comercio vacío y total en null.`
+  const r = await sample.json<Record<string, unknown>>(prompt, { images: file, signal, modelTier: 'default', ...(WEB ? { schema: RECEIPT_SCHEMA } : {}) })
   const total = num(r?.total)
   const payee = prettyPayee(str(r?.comercio))
   const items = Array.isArray(r?.articulos)
@@ -184,7 +305,7 @@ Texto:
 """
 ${text.slice(0, 14_000)}
 """`
-  const r = await sample.json<Record<string, unknown>>(prompt, { signal, modelTier: 'default' })
+  const r = await sample.json<Record<string, unknown>>(prompt, { signal, modelTier: 'default', ...(WEB ? { schema: BANK_SCHEMA } : {}) })
   const list = Array.isArray(r?.movimientos) ? (r.movimientos as unknown[]) : []
   const out: Draft[] = []
   for (const it of list.slice(0, 60)) {
@@ -210,7 +331,7 @@ Categorías de gasto: ${catList(data, 'expense')}.
 Categorías de ingreso: ${catList(data, 'income')}.
 Responde solo JSON: {"asignaciones":[{"id": string, "categoria": id}]}. Usa solo ids de la lista; si no estás seguro usa "otros" para gastos y "otros_ingresos" para ingresos.
 Movimientos: ${JSON.stringify(rows)}`
-  const r = await sample.json<Record<string, unknown>>(prompt, { signal, modelTier: 'quick' })
+  const r = await sample.json<Record<string, unknown>>(prompt, { signal, modelTier: 'quick', ...(WEB ? { schema: CATEGORIZE_SCHEMA } : {}) })
   const out = new Map<string, string>()
   const valid = new Set(data.categories.map((c) => c.id))
   if (Array.isArray(r?.asignaciones))

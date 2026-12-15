@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Camera, ClipboardPaste, Keyboard, Loader2, Mic, MicOff, Sparkles, Square, TriangleAlert } from 'lucide-react'
 import type { AppData, Tx } from '../data/types'
 import { store, useData } from '../data/store'
-import { openSheet, useDerived } from '../app/state'
+import { goTo, openSheet, useDerived } from '../app/state'
 import { Sheet } from '../ui/Sheet'
 import { Segmented } from '../ui/Field'
 import { Tile } from '../ui/bits'
@@ -14,9 +14,30 @@ import { uid } from '../lib/text'
 import { isDup } from '../engine/dupes'
 import { parseMany, type Parsed } from '../engine/parse'
 import { aiError, readBankText, readReceipt, useAI, type Draft } from './ai'
-import { useDictation } from './voice'
+import { dictationNote, useDictSetup, useDictation } from './voice'
 
 type Mode = 'text' | 'voice' | 'photo' | 'paste'
+
+/** The web app without a key yet: what the photo and the bank text need, and where to set it. */
+function KeyNeeded({ what, onClose }: { what: string; onClose: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-[20px] border border-dashed border-line px-4 py-6 text-center">
+      <Sparkles size={28} className="text-brand" aria-hidden="true" />
+      <p className="font-semibold">Conecta Claude para {what}</p>
+      <p className="max-w-[44ch] text-[13px] text-mute">Usa tu propia clave de Anthropic: la conectas una vez en Ajustes y cada lectura cuesta unos centavos de dólar.</p>
+      <button
+        type="button"
+        className="btn btn-primary btn-sm mt-2"
+        onClick={() => {
+          onClose()
+          goTo('ajustes', 's-ia')
+        }}
+      >
+        Conectar mi clave
+      </button>
+    </div>
+  )
+}
 
 interface CapDraft {
   key: string
@@ -85,6 +106,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
     setEdits({})
     setMode('voice')
   })
+  const voiceNote = dictationNote(useDictSetup())
 
   useEffect(() => () => abort.current?.abort(), [])
   useEffect(
@@ -101,6 +123,8 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
   const drafts = base.map((d) => ({ ...d, ...edits[d.key] }))
   const ready = drafts.filter((d) => d.include && d.amount && d.amount > 0 && d.accountId && (d.type !== 'transfer' || (d.toAccountId && d.toAccountId !== d.accountId)))
   const aiOff = ai.state === 'off'
+  // The web app shows what the photo and the bank text can do, even before a key is connected.
+  const keyNeeded = ai.needsKey && !ai.byUser
 
   const edit = (key: string, p: Partial<CapDraft>) => setEdits((e) => ({ ...e, [key]: { ...e[key], ...p } }))
 
@@ -179,7 +203,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
 
   const modes: { value: Mode; label: string }[] = [{ value: 'text', label: 'Escribir' }]
   if (voice.available) modes.push({ value: 'voice', label: 'Dictar' })
-  if (!aiOff) modes.push({ value: 'photo', label: 'Foto' }, { value: 'paste', label: 'Pegar' })
+  if (!aiOff || keyNeeded) modes.push({ value: 'photo', label: 'Foto' }, { value: 'paste', label: 'Pegar' })
 
   if (!live.length) {
     return (
@@ -239,6 +263,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
               {voice.listening ? <Square size={26} fill="currentColor" aria-hidden="true" /> : <Mic size={32} aria-hidden="true" />}
             </button>
             <span className="text-sm text-mute">{voice.listening ? 'Toca para terminar' : 'Toca y di tu gasto, como a un amigo'}</span>
+            {voiceNote ? <span className="text-center text-[13px] text-mute">{voiceNote}</span> : null}
           </div>
         ) : null}
 
@@ -313,7 +338,10 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
           </div>
         ) : null}
 
-        {mode === 'photo' ? (
+        {mode === 'photo' && keyNeeded ? <KeyNeeded what="leer tus facturas" onClose={onClose} /> : null}
+        {mode === 'paste' && keyNeeded ? <KeyNeeded what="leer el texto de tu banco" onClose={onClose} /> : null}
+
+        {mode === 'photo' && !keyNeeded ? (
           <div className="flex flex-col gap-3">
             <label className={`flex min-h-[140px] cursor-pointer flex-col items-center justify-center gap-2 rounded-[20px] border border-dashed border-line p-4 text-center transition-colors hover:bg-raised ${busy ? 'pointer-events-none opacity-60' : ''}`}>
               {photo ? <img src={photo} alt="Foto de la factura" className="max-h-[220px] rounded-[12px] object-contain" /> : <Camera size={30} className="text-mute" aria-hidden="true" />}
@@ -334,7 +362,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
           </div>
         ) : null}
 
-        {mode === 'paste' ? (
+        {mode === 'paste' && !keyNeeded ? (
           <div className="flex flex-col gap-3">
             <label htmlFor={`${fid}-paste`} className="sr-only">
               Texto de tu banco

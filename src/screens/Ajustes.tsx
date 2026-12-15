@@ -1,16 +1,21 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  ChevronRight, Cloud, CloudOff, Download, FileSpreadsheet, Keyboard, LockKeyhole, MonitorDown, MonitorSmartphone, Plus, RotateCcw, ShieldCheck,
-  Trash2, Upload, X,
+  ChevronRight, Cloud, CloudOff, Copy, Download, Eye, EyeOff, ExternalLink, FileSpreadsheet, Keyboard, KeyRound, Loader2, LockKeyhole, MonitorDown,
+  MonitorSmartphone, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, TriangleAlert, Unplug, Upload, X,
 } from 'lucide-react'
 import type { BudgetMethod, Category, Rule, Settings, Theme } from '../data/types'
 import { store, useData, useSettings, useStatus } from '../data/store'
 import { openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
-import { useAI, aiAvailable } from '../features/ai'
+import { useAI, aiAvailable, checkApiKey, setApiKey, useKeyHint } from '../features/ai'
 import { installDesktop, useDesktop } from '../features/desktop'
 import { canFullscreen, toggleFullscreen, useFullscreen } from '../features/fullscreen'
 import { downloadBackup, markBackup, readBackup, saveFile, savedMessage, txsCsv, useLastBackup } from '../features/files'
 import { installApp, useInstall } from '../features/install'
+import { checkAvailable, destroySync, enableSync, formatCode, getCode, leaveSync, syncNow, useSync } from '../features/sync'
+import { SyncJoinForm } from '../features/SyncJoin'
+import { PrivateStatus, onlineName } from '../features/Dictation'
+import { refreshLocal, setCloudDictation, useDictSetup } from '../features/voice'
+import { agoText, syncErrorText } from '../features/syncText'
 import { WEB } from '../app/target'
 import { diffDays, toISO } from '../lib/dates'
 import { clearPin, lockNow, pinSupported, usePinOn } from '../features/pin'
@@ -351,9 +356,151 @@ function Security() {
   )
 }
 
+/** Where the person creates a key. */
+const CONSOLE_URL = 'https://platform.claude.com/'
+
+const KEY_ERRORS = {
+  bad_key: 'Anthropic no reconoce esta clave. Cópiala de nuevo, completa, desde la consola.',
+  no_access: 'Esta clave no tiene acceso a Claude. Revisa sus permisos en la consola de Anthropic.',
+  offline: 'Sin conexión. Conecta la clave cuando tengas internet.',
+  unknown: 'No pudimos comprobar la clave ahora mismo. Intenta de nuevo en un momento.',
+} as const
+
+/** The web app: Claude through the person's own Anthropic key, kept on this device only. */
+function WebAiPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
+  const hint = useKeyHint()
+  const fid = useId()
+  const [key, setKey] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [error, setError] = useState('')
+
+  const connect = async (e: FormEvent) => {
+    e.preventDefault()
+    const k = key.trim()
+    if (!k) return setError('Pega tu clave de API de Anthropic.')
+    if (/\s/.test(k)) return setError('La clave no lleva espacios. Cópiala de nuevo, completa.')
+    setChecking(true)
+    setError('')
+    const r = await checkApiKey(k)
+    if (r !== 'ok') {
+      setChecking(false)
+      return setError(KEY_ERRORS[r])
+    }
+    const ok = await setApiKey(k)
+    setChecking(false)
+    if (!ok) return setError('Este navegador no deja guardar la clave. Revisa que no estés en una ventana privada.')
+    setKey('')
+    setEditing(false)
+    if (!s.ai) save({ ai: true })
+    toast('Claude quedó conectado en este dispositivo.', { tone: 'ok' })
+  }
+
+  const remove = async () => {
+    await setApiKey(null)
+    setEditing(false)
+    toast('Quitaste la clave de este dispositivo.')
+  }
+
+  const form = (
+    <form onSubmit={(e) => void connect(e)} noValidate className="flex flex-col gap-3">
+      <ol className="list-decimal space-y-1 pl-5 text-[14px]">
+        <li>
+          Entra a la{' '}
+          <a href={CONSOLE_URL} target="_blank" rel="noopener noreferrer" className="link inline-flex items-center gap-1 font-semibold">
+            consola de Anthropic <ExternalLink size={13} aria-hidden="true" />
+            <span className="sr-only">(se abre en otra pestaña)</span>
+          </a>{' '}
+          y crea una clave de API.
+        </li>
+        <li>Ponle un límite de gasto mensual en la consola, por ejemplo 5 dólares.</li>
+        <li>Pégala aquí.</li>
+      </ol>
+      <div>
+        <label htmlFor={`${fid}-key`} className="font-medium">
+          Clave de API de Anthropic
+        </label>
+        <input
+          id={`${fid}-key`}
+          name="anthropic-api-key"
+          type="password"
+          className="input mt-1.5 w-full font-mono text-[15px]"
+          placeholder="sk-ant-…"
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          value={key}
+          onChange={(e) => {
+            setKey(e.target.value)
+            if (error) setError('')
+          }}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${fid}-err` : undefined}
+          data-1p-ignore
+          data-lpignore="true"
+        />
+        {error ? (
+          <p id={`${fid}-err`} role="alert" className="mt-1.5 text-[13px] text-neg">
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary btn-sm" disabled={checking}>
+          {checking ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <KeyRound size={16} aria-hidden="true" />}
+          {checking ? 'Comprobando…' : 'Conectar'}
+        </button>
+        {editing ? (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => (setEditing(false), setKey(''), setError(''))}>
+            Cancelar
+          </button>
+        ) : null}
+      </div>
+    </form>
+  )
+
+  return (
+    <Section id="ia" title="Inteligencia artificial" sub="Claude lee la foto de tus facturas, convierte el texto de tu banco en movimientos, categoriza y responde en el Asistente.">
+      {hint && !editing ? (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="badge badge-pos">
+              <ShieldCheck size={12} aria-hidden="true" /> Conectada
+            </span>
+            <span className="text-[14px] text-mute">
+              Clave que termina en <span className="font-mono text-ink" translate="no">{hint}</span>
+            </span>
+          </div>
+          <Toggle
+            checked={s.ai}
+            onChange={(v) => save({ ai: v })}
+            label="Funciones con Claude"
+            description="Apagadas, Caudal no le envía nada a Claude, aunque la clave siga guardada."
+          />
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => setEditing(true)}>
+              <KeyRound size={16} aria-hidden="true" /> Cambiar clave
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm text-neg" onClick={() => void remove()}>
+              <Trash2 size={16} aria-hidden="true" /> Quitar clave
+            </button>
+          </div>
+        </div>
+      ) : (
+        form
+      )}
+      <p className="mt-4 text-[13px] text-mute">
+        Cada factura o pregunta cuesta unos centavos de dólar y se cobra a tu cuenta de Anthropic, aparte de tu plan de Claude. La clave se guarda solo en este
+        dispositivo: no se sincroniza ni va en los respaldos.
+      </p>
+    </Section>
+  )
+}
+
 function AiPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
   const ai = useAI()
-  if (WEB) return null
+  if (WEB) return <WebAiPrefs s={s} save={save} />
   return (
     <Section id="ia" title="Inteligencia artificial">
       <Toggle
@@ -363,6 +510,36 @@ function AiPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => voi
         description="Leer facturas, pegar estados de cuenta, categorizar y el Asistente. Apagadas, Caudal no le envía nada a Claude."
       />
       {s.ai && !aiAvailable() && ai.state === 'off' ? <p className="mt-2 text-[13px] text-mute">Esta vista no permite IA. Se activarán donde sí esté disponible.</p> : null}
+    </Section>
+  )
+}
+
+/** The web app's dictation: on this device by default; the browser's online service only if the person turns it on. */
+function DictationPrefs() {
+  const s = useDictSetup()
+  useEffect(() => {
+    void refreshLocal()
+  }, [])
+  return (
+    <Section id="dictado" title="Dictado" sub="Di tus gastos en lugar de escribirlos: «350 colmado con débito».">
+      {s.api ? (
+        <div className="flex flex-col gap-4">
+          <PrivateStatus s={s} />
+          {s.local !== 'available' && s.local !== 'checking' && s.local !== 'unknown' ? (
+            <div className="border-t border-divider pt-3">
+              <Toggle
+                checked={s.cloud}
+                onChange={setCloudDictation}
+                label={`Usar ${onlineName(s)}`}
+                description={`Lo que dices se envía a ${s.vendor ?? 'un servicio en línea'} para convertirlo en texto. Apagado, Caudal solo dicta en privado.`}
+              />
+            </div>
+          ) : null}
+          <p className="text-[13px] text-mute">Esta elección es solo para este dispositivo: no se sincroniza.</p>
+        </div>
+      ) : (
+        <p className="text-[15px]">Este navegador no permite dictar. El dictado privado funciona en Chrome para computadora.</p>
+      )}
     </Section>
   )
 }
@@ -559,6 +736,165 @@ function InstallPrefs() {
   )
 }
 
+/** The web app: the same data on the phone and the computer, encrypted on each device. */
+function SyncPrefs({ ask }: { ask: (r: ConfirmReq) => void }) {
+  const sync = useSync()
+  const data = useData()
+  const s = useSettings()
+  const [shown, setShown] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const on = sync.phase !== 'off'
+  const code = on ? getCode() : null
+
+  useEffect(() => {
+    if (WEB) void checkAvailable()
+  }, [])
+  if (!WEB) return null
+
+  const enable = async () => {
+    setBusy(true)
+    setError('')
+    const r = await enableSync()
+    setBusy(false)
+    if (!r.ok) return setError(syncErrorText(r.error))
+    setShown(true)
+  }
+  const copy = async () => {
+    if (!code) return
+    try {
+      await navigator.clipboard.writeText(formatCode(code))
+      toast('Código copiado', { tone: 'ok' })
+    } catch {
+      setShown(true)
+    }
+  }
+  const hasOwnData = !s.demo && (data.txs.length > 0 || data.accounts.length > 0)
+
+  const status = (() => {
+    switch (sync.phase) {
+      case 'starting':
+      case 'syncing':
+        return { icon: Loader2, spin: true, text: 'Sincronizando…', tone: 'text-mute' }
+      case 'idle':
+        return { icon: Cloud, spin: false, text: 'Sincronizado', tone: 'text-pos' }
+      case 'offline':
+        return { icon: CloudOff, spin: false, text: 'Sin conexión: se sincroniza al volver', tone: 'text-mute' }
+      default:
+        return { icon: TriangleAlert, spin: false, text: syncErrorText(sync.error), tone: 'text-warn' }
+    }
+  })()
+  const S = status.icon
+
+  return (
+    <Section id="sync" title="Sincronizar dispositivos" sub="Los mismos datos en tu teléfono y tu computadora, cifrados en cada dispositivo con un código que solo tú tienes.">
+      {on ? (
+        <div className="flex flex-col gap-4">
+          <p className={`flex items-center gap-2 text-[14px] font-medium ${status.tone}`}>
+            <S size={16} className={status.spin ? 'animate-spin' : ''} aria-hidden="true" />
+            <span role="status">{status.text}</span>
+            {sync.phase === 'idle' && sync.last ? <span className="font-normal text-mute">· {agoText(sync.last)}</span> : null}
+          </p>
+          <div className="rounded-2xl bg-sunken p-3.5">
+            <div className="text-[13px] text-mute">Código de sincronización</div>
+            <div className="mt-1 font-mono text-[18px] tracking-wider tabular-nums" aria-live="polite" translate="no">
+              {shown && code ? formatCode(code) : '•••••-•••••-•••••-•••••'}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className="btn btn-soft btn-sm" onClick={() => setShown((v) => !v)} aria-pressed={shown}>
+                {shown ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                {shown ? 'Ocultar' : 'Mostrar'}
+              </button>
+              <button type="button" className="btn btn-soft btn-sm" onClick={() => void copy()}>
+                <Copy size={16} aria-hidden="true" /> Copiar
+              </button>
+            </div>
+            <p className="mt-2 text-[13px] text-mute">
+              Escríbelo en tu otro dispositivo, en Ajustes → Sincronizar dispositivos. Guárdalo bien: con él se pueden ver tus datos, y sin él nadie puede
+              recuperarlos de la nube.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => void syncNow()} disabled={sync.phase === 'syncing' || sync.phase === 'starting'}>
+              <RefreshCw size={16} aria-hidden="true" /> Sincronizar ahora
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() =>
+                ask({
+                  title: 'Dejar de sincronizar aquí',
+                  body: 'Este dispositivo conserva sus datos, pero ya no recibirá ni enviará cambios. Tus otros dispositivos siguen sincronizados.',
+                  label: 'Dejar de sincronizar',
+                  run: () => void leaveSync().then(() => toast('Este dispositivo dejó de sincronizar.')),
+                })
+              }
+            >
+              <Unplug size={16} aria-hidden="true" /> Dejar de sincronizar aquí
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm text-neg"
+              onClick={() =>
+                ask({
+                  title: 'Borrar la copia de la nube',
+                  body: 'Se borra la copia cifrada del servidor y todos tus dispositivos dejan de sincronizar. Cada uno conserva los datos que tiene.',
+                  label: 'Borrar copia',
+                  danger: true,
+                  run: () =>
+                    void destroySync().then((r) => toast(r.ok ? 'Se borró la copia de la nube.' : syncErrorText(r.error), { tone: r.ok ? 'ok' : 'error' })),
+                })
+              }
+            >
+              <Trash2 size={16} aria-hidden="true" /> Borrar la copia de la nube
+            </button>
+          </div>
+        </div>
+      ) : sync.available === 'yes' ? (
+        <div className="flex flex-col gap-5">
+          {sync.error === 'gone' ? <p className="text-[14px] text-warn">{syncErrorText('gone')}</p> : null}
+          <div>
+            <h3 className="font-semibold">Empieza aquí</h3>
+            <p className="mt-0.5 text-[14px] text-mute">Sube una copia cifrada de los datos de este dispositivo y te da el código para tus otros dispositivos.</p>
+            <button type="button" className="btn btn-primary btn-sm mt-3" onClick={() => void enable()} disabled={busy}>
+              {busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Cloud size={16} aria-hidden="true" />}
+              {busy ? 'Activando…' : 'Activar en este dispositivo'}
+            </button>
+            {error ? (
+              <p role="alert" className="mt-2 text-[13px] text-neg">
+                {error}
+              </p>
+            ) : null}
+          </div>
+          <div className="border-t border-divider pt-4">
+            <h3 className="font-semibold">¿Ya la activaste en otro dispositivo?</h3>
+            <div className="mt-3">
+              <SyncJoinForm askKeep={hasOwnData} />
+            </div>
+          </div>
+        </div>
+      ) : sync.available === 'unknown' || sync.available === 'checking' ? (
+        <p className="flex items-center gap-2 text-[14px] text-mute">
+          <Loader2 size={16} className="animate-spin" aria-hidden="true" /> Comprobando si esta dirección puede sincronizar…
+        </p>
+      ) : (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-[14px]">
+            {sync.available === 'offline'
+              ? 'Sin conexión. Conéctate a internet para activar la sincronización.'
+              : sync.available === 'no_db'
+                ? 'Falta la base de datos. En Vercel, abre tu proyecto, ve a Storage, conecta Upstash for Redis (es gratis) y vuelve a publicar.'
+                : 'Para sincronizar, publica Caudal en tu propia cuenta de Vercel con una base de datos Upstash; las dos son gratis. Mientras tanto, pasa tus datos con un respaldo.'}
+          </p>
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => void checkAvailable(true)}>
+            <RefreshCw size={16} aria-hidden="true" /> Volver a comprobar
+          </button>
+        </div>
+      )}
+    </Section>
+  )
+}
+
 function lastBackupText(at: number | null, today: string): string {
   if (at === null) return 'Aún no has descargado un respaldo en este dispositivo.'
   const days = diffDays(today, toISO(new Date(at)))
@@ -568,6 +904,9 @@ function lastBackupText(at: number | null, today: string): string {
 function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
   const data = useData()
   const st = useStatus()
+  const sync = useSync()
+  const synced = WEB && sync.phase !== 'off'
+  const alsoThere = synced ? ' También se borran en tus otros dispositivos sincronizados.' : ''
   const { ctx, today } = useDerived()
   const file = useRef<HTMLInputElement>(null)
   const counts = `${fmtNumber(data.txs.length, s.locale)} movimientos · ${data.accounts.length} cuentas · ${data.goals.length} metas`
@@ -599,7 +938,11 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
     <Section id="datos" title="Tus datos">
       <div className="flex items-start gap-3 rounded-2xl bg-sunken p-3.5">
         {WEB ? (
-          <MonitorSmartphone size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+          synced ? (
+            <Cloud size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+          ) : (
+            <MonitorSmartphone size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+          )
         ) : st.mode === 'local' ? (
           <CloudOff size={20} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
         ) : (
@@ -608,7 +951,9 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
         <div className="text-[14px]">
           <div className="font-medium">
             {WEB
-              ? 'Guardado solo en este dispositivo. Nadie más puede verlo.'
+              ? synced
+                ? 'Guardado en este dispositivo y sincronizado, cifrado, con los otros.'
+                : 'Guardado solo en este dispositivo. Nadie más puede verlo.'
               : st.mode === 'local'
                 ? 'Modo local: tus datos viven solo en este navegador.'
                 : st.mode === 'db'
@@ -623,7 +968,10 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
       </div>
       {WEB ? (
         <p className="mt-3 text-[13px] text-mute">
-          Si borras los datos del navegador o cambias de teléfono, el respaldo es tu copia. ¿Vienes de Caudal en Claude? Descarga allí el respaldo, en Ajustes, y restáuralo aquí.
+          {synced
+            ? 'La sincronización también copia lo que borras: un respaldo de vez en cuando te protege de un error.'
+            : 'Si borras los datos del navegador o cambias de teléfono, el respaldo es tu copia.'}{' '}
+          ¿Vienes de Caudal en Claude? Descarga allí el respaldo, en Ajustes, y restáuralo aquí.
         </p>
       ) : null}
       <div className="mt-4 grid gap-2 sm:grid-cols-2">
@@ -662,7 +1010,7 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
               onClick={() =>
                 ask({
                   title: 'Borrar los datos de ejemplo',
-                  body: 'Se borran las cuentas, movimientos y metas de ejemplo, y empiezas a configurar Caudal con tus datos reales.',
+                  body: `Se borran las cuentas, movimientos y metas de ejemplo, y empiezas a configurar Caudal con tus datos reales.${alsoThere}`,
                   label: 'Borrar y empezar',
                   danger: true,
                   run: () => void store.wipe().then(() => toast('Listo. Empecemos con tus datos.')),
@@ -679,7 +1027,7 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
             onClick={() =>
               ask({
                 title: 'Borrar todos tus datos',
-                body: 'Se borran para siempre tus cuentas, movimientos, presupuestos, metas y ajustes. Descarga un respaldo antes si quieres conservar algo.',
+                body: `Se borran para siempre tus cuentas, movimientos, presupuestos, metas y ajustes.${alsoThere} Descarga un respaldo antes si quieres conservar algo.`,
                 label: 'Borrar todo',
                 danger: true,
                 typeWord: 'BORRAR',
@@ -718,10 +1066,12 @@ export function Ajustes() {
         <Look s={s} save={save} />
         <Security />
         <AiPrefs s={s} save={save} />
+        {WEB ? <DictationPrefs /> : null}
         <Categories />
         <Rules />
         <DesktopPrefs />
         <InstallPrefs />
+        <SyncPrefs ask={setAsk} />
         <DataPrefs s={s} ask={setAsk} />
         <p className="pb-4 text-center text-[13px] text-mute">Caudal · Tus finanzas, claras y privadas.</p>
       </div>

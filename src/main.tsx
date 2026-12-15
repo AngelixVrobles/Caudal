@@ -3,12 +3,15 @@ import { createRoot } from 'react-dom/client'
 import './styles.css'
 import { store } from './data/store'
 import { initAI } from './features/ai'
+import { initSync } from './features/sync'
 import { App, reportWriteError } from './app/App'
 import { WEB, isStandalone } from './app/target'
 
 store.onWriteError = reportWriteError
 void store.start()
-if (!WEB) void initAI()
+// Sync (web app) hears every change from the first one on.
+initSync()
+void initAI()
 
 if (WEB && import.meta.env.PROD && 'serviceWorker' in navigator) {
   // Keeps a copy of the app on this device, so it opens without a connection.

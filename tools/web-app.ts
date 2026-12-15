@@ -81,6 +81,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
+  // The sync server's answers are never kept: they change with every device's edits.
+  if (url.pathname.includes('/api/')) return
   if (req.mode === 'navigate') {
     event.respondWith(
       network(req, 4000).catch(() => caches.match('./', { cacheName: CACHE }).then((hit) => hit || Response.error())),

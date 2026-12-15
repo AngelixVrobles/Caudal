@@ -59,6 +59,8 @@ export interface SampleOptions {
   images?: Blob | Blob[]
   modelTier?: 'quick' | 'default' | 'complex'
   cache?: boolean | { gcTime?: number; refresh?: boolean }
+  /** JSON Schema the reply must follow (web app only: the API enforces it). */
+  schema?: Record<string, unknown>
 }
 export interface SampleLimits {
   maxPromptBytes: number
