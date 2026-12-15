@@ -1,6 +1,7 @@
 import type { Account, Category, ColorKey } from '../data/types'
 import { COLORS, COLOR_KEYS, GROUP_LABEL } from '../data/defaults'
-import { Icon, PICKABLE } from './Icon'
+import { Icon, ICON_LABEL, PICKABLE } from './Icon'
+import { useData } from '../data/store'
 
 const GROUPS: Category['group'][] = ['needs', 'wants', 'savings', 'income']
 
@@ -21,15 +22,32 @@ export function CategorySelect({
   allowNone?: boolean
   noneLabel?: string
 }) {
+  const { businesses } = useData()
   const list = categories.filter((c) => (!c.archived || c.id === value) && (!kind || c.kind === kind))
+  // A business's categories sit together under its name.
+  const bizIds = new Set(businesses.map((b) => b.id))
+  const own = list.filter((c) => !c.businessId || !bizIds.has(c.businessId))
   return (
     <select id={id} className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
       {allowNone || !value ? <option value="">{noneLabel}</option> : null}
       {GROUPS.map((g) => {
-        const items = list.filter((c) => c.group === g)
+        const items = own.filter((c) => c.group === g)
         if (!items.length) return null
         return (
           <optgroup key={g} label={GROUP_LABEL[g]}>
+            {items.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </optgroup>
+        )
+      })}
+      {businesses.map((b) => {
+        const items = list.filter((c) => c.businessId === b.id)
+        if (!items.length) return null
+        return (
+          <optgroup key={b.id} label={`Negocio: ${b.name}`}>
             {items.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -102,7 +120,7 @@ export function IconPicker({ value, onChange, color, label = 'Ícono' }: { value
             type="button"
             role="radio"
             aria-checked={value === n}
-            aria-label={n}
+            aria-label={ICON_LABEL[n] ?? n}
             onClick={() => onChange(n)}
             className={`grid aspect-square min-h-[40px] place-items-center rounded-[10px] transition-colors ${value === n ? 'bg-raised ring-2 ring-[var(--c-ink)]' : 'hover:bg-raised'}`}
             style={value === n && color ? { color: COLORS[color] } : undefined}

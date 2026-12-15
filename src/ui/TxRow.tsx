@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Scale, Repeat } from 'lucide-react'
+import { ArrowLeftRight, HandCoins, Scale, Repeat } from 'lucide-react'
 import type { Tx } from '../data/types'
 import type { Ctx } from '../engine/finance'
 import { fmtRelDay } from '../lib/dates'
@@ -12,7 +12,10 @@ export function txLook(ctx: Ctx, t: Tx): { title: string; sub: string; icon: str
     const to = t.toAccountId ? ctx.acc.get(t.toAccountId) : undefined
     return { title: t.payee || 'Transferencia', sub: `${acc?.name ?? 'Cuenta'} → ${to?.name ?? 'Cuenta'}`, icon: 'transfer', color: 'gray' }
   }
-  if (t.type === 'adjust') return { title: t.payee || 'Ajuste de saldo', sub: acc?.name ?? '', icon: 'adjust', color: 'gray' }
+  if (t.type === 'adjust') {
+    if (ctx.owed.has(t.id)) return { title: t.payee || 'Me deben', sub: ['Me deben', acc?.name].filter(Boolean).join(' · '), icon: 'owed', color: 'gray' }
+    return { title: t.payee || 'Ajuste de saldo', sub: acc?.name ?? '', icon: 'adjust', color: 'gray' }
+  }
   if (t.splits?.length) return { title: t.payee, sub: `Dividido en ${t.splits.length} · ${acc?.name ?? ''}`, icon: 'Receipt', color: 'gray' }
   const cat = t.categoryId ? ctx.cat.get(t.categoryId) : undefined
   return {
@@ -24,8 +27,8 @@ export function txLook(ctx: Ctx, t: Tx): { title: string; sub: string; icon: str
 }
 
 function TxIcon({ icon, color }: { icon: string; color: string }) {
-  if (icon === 'transfer' || icon === 'adjust') {
-    const C = icon === 'transfer' ? ArrowLeftRight : Scale
+  if (icon === 'transfer' || icon === 'adjust' || icon === 'owed') {
+    const C = icon === 'transfer' ? ArrowLeftRight : icon === 'owed' ? HandCoins : Scale
     return (
       <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-raised text-mute" aria-hidden="true">
         <C size={19} />

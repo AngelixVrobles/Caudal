@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Archive, ArchiveRestore, Scale, Trash2 } from 'lucide-react'
-import type { Account, AccountType, Budget, Category, ColorKey, Goal, GoalKind, Recurring, Tx } from '../data/types'
+import type { Account, AccountType, Budget, Business, Category, ColorKey, Goal, GoalKind, ListDoc, Recurring, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { openSheet, useDerived } from '../app/state'
 import { Sheet } from '../ui/Sheet'
@@ -763,15 +763,18 @@ export function BudgetSheet({ categoryId, onClose }: { categoryId: string; onClo
 
 // --- Category --------------------------------------------------------------------------------------
 
-export function CategorySheet({ category, onClose }: { category?: Category; onClose: () => void }) {
+export function CategorySheet({ category, draft, onClose }: { category?: Category; draft?: Partial<Category>; onClose: () => void }) {
   const data = useData()
   const fid = useId()
   const [name, setName] = useState(category?.name ?? '')
-  const [kind, setKind] = useState<'expense' | 'income'>(category?.kind ?? 'expense')
+  const [kind, setKind] = useState<'expense' | 'income'>(category?.kind ?? draft?.kind ?? 'expense')
+  const [businessId, setBusinessId] = useState<string | undefined>(category?.businessId ?? draft?.businessId)
+  const businesses = data.businesses.filter((b) => !b.archived || b.id === businessId)
+  const biz = businessId ? data.businesses.find((b) => b.id === businessId) : undefined
   const [group, setGroup] = useState<Category['group']>(category?.group ?? 'wants')
   const [flex, setFlex] = useState<Category['flex']>(category?.flex ?? 'flexible')
-  const [icon, setIcon] = useState(category?.icon ?? 'Tags')
-  const [color, setColor] = useState<ColorKey>(category?.color ?? 'blue')
+  const [icon, setIcon] = useState(category?.icon ?? (draft?.businessId ? data.businesses.find((b) => b.id === draft.businessId)?.icon : undefined) ?? 'Tags')
+  const [color, setColor] = useState<ColorKey>(category?.color ?? (draft?.businessId ? data.businesses.find((b) => b.id === draft.businessId)?.color : undefined) ?? 'blue')
   const [tried, setTried] = useState(false)
   const dupe = data.categories.some((c) => c.id !== category?.id && c.kind === kind && norm(c.name) === norm(name))
   const err = !name.trim() ? 'Ponle un nombre.' : dupe ? 'Ya tienes una categoría con ese nombre.' : ''
@@ -793,6 +796,7 @@ export function CategorySheet({ category, onClose }: { category?: Category; onCl
       order: category?.order ?? nextOrder(data.categories),
     }
     if (category?.archived) c.archived = true
+    if (biz) c.businessId = biz.id
     store.upsert('categories', c)
     toast(category ? 'Categoría actualizada' : 'Categoría creada')
     onClose()
@@ -840,7 +844,19 @@ export function CategorySheet({ category, onClose }: { category?: Category; onCl
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? err : undefined}>
           <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus={!category} />
         </Field>
-        {kind === 'expense' ? (
+        {businesses.length ? (
+          <Field label="Negocio" htmlFor={`${fid}-b`} hint={biz ? `Lo que ${kind === 'income' ? 'entre' : 'salga'} aquí cuenta en ${biz.name}, no en tu presupuesto personal.` : 'Elige un negocio si esta categoría es de uno de ellos.'}>
+            <select id={`${fid}-b`} className="input" value={businessId ?? ''} onChange={(e) => setBusinessId(e.target.value || undefined)}>
+              <option value="">Ninguno: es personal</option>
+              {businesses.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
+        {kind === 'expense' && !biz ? (
           <>
             <fieldset>
               <legend className="label">Grupo (para el método 50/30/20)</legend>
@@ -879,6 +895,154 @@ export function CategorySheet({ category, onClose }: { category?: Category; onCl
             </ul>
           </div>
         ) : null}
+      </div>
+    </Sheet>
+  )
+}
+
+// --- Business --------------------------------------------------------------------------------------
+
+const BIZ_COLORS: ColorKey[] = ['teal', 'orange', 'sky', 'yellow', 'green', 'pink', 'blue']
+
+export function BusinessSheet({ business, onClose }: { business?: Business; onClose: () => void }) {
+  const data = useData()
+  const fid = useId()
+  const [name, setName] = useState(business?.name ?? '')
+  const [icon, setIcon] = useState(business?.icon ?? 'Store')
+  const [color, setColor] = useState<ColorKey>(business?.color ?? BIZ_COLORS[data.businesses.length % BIZ_COLORS.length])
+  const [tried, setTried] = useState(false)
+  const dupe = data.businesses.some((b) => b.id !== business?.id && norm(b.name) === norm(name))
+  const err = !name.trim() ? 'Ponle un nombre.' : dupe ? 'Ya tienes un negocio con ese nombre.' : ''
+  const mine = business ? data.categories.filter((c) => c.businessId === business.id) : []
+  const ids = new Set(mine.map((c) => c.id))
+  // Once money went through it, it stays: archive it instead.
+  const used = !!business && (data.txs.some((t) => (t.categoryId && ids.has(t.categoryId)) || t.splits?.some((p) => ids.has(p.categoryId))) || data.recurring.some((r) => r.categoryId && ids.has(r.categoryId)))
+
+  const save = () => {
+    setTried(true)
+    if (err) return
+    store.ensureCategories()
+    const cats = store.data.categories
+    const clean = name.trim().slice(0, 32)
+    const b: Business = { id: business?.id ?? `biz-${uid(6)}`, name: clean, icon, color, order: business?.order ?? nextOrder(data.businesses), createdAt: business?.createdAt ?? Date.now() }
+    if (business?.archived) b.archived = true
+    const lists: { kind: ListDoc; item: unknown }[] = [{ kind: 'businesses', item: b }]
+    const taken = (c: Pick<Category, 'id' | 'kind'>, n: string) => cats.some((o) => o.id !== c.id && o.kind === c.kind && norm(o.name) === norm(n))
+    if (!business) {
+      // Its money needs a home: one category for what it brings in and one for what it costs, in its name.
+      // A category you already had with that name joins the business instead.
+      let order = nextOrder(cats)
+      const slug = norm(clean).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'negocio'
+      for (const kind of ['income', 'expense'] as const) {
+        const same = cats.find((c) => c.kind === kind && !c.businessId && norm(c.name) === norm(clean))
+        if (same) {
+          const next: Category = { ...same, businessId: b.id }
+          delete next.archived
+          lists.push({ kind: 'categories', item: next })
+        } else {
+          const c: Category = { id: `${slug}-${uid(4)}`, name: clean, kind, group: kind === 'income' ? 'income' : 'needs', flex: 'flexible', icon, color, order: order++, businessId: b.id }
+          lists.push({ kind: 'categories', item: c })
+        }
+      }
+    } else {
+      // Its categories that share its name and look change with it.
+      for (const c of mine) {
+        const next: Category = { ...c }
+        if (norm(c.name) === norm(business.name) && !taken(c, clean)) next.name = clean
+        if (c.icon === business.icon) next.icon = icon
+        if (c.color === business.color) next.color = color
+        if (next.name !== c.name || next.icon !== c.icon || next.color !== c.color) lists.push({ kind: 'categories', item: next })
+      }
+    }
+    store.bulk({ lists })
+    toast(business ? 'Negocio actualizado' : 'Negocio creado')
+    onClose()
+  }
+  const archive = () => {
+    if (!business) return
+    const on = !business.archived
+    const flip = <T extends { archived?: boolean }>(x: T): T => {
+      const n = { ...x }
+      if (on) n.archived = true
+      else delete n.archived
+      return n
+    }
+    // Its categories leave the lists with it, and come back with it.
+    store.bulk({ lists: [{ kind: 'businesses', item: flip(business) }, ...mine.map((c) => ({ kind: 'categories' as const, item: flip(c) }))] })
+    toast(on ? 'Negocio archivado' : 'Negocio restaurado', { action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'businesses', item: business }, ...mine.map((c) => ({ kind: 'categories' as const, item: c }))] }) } })
+    onClose()
+  }
+  const del = () => {
+    if (!business || used) return
+    const rules = data.rules.filter((r) => ids.has(r.categoryId))
+    const budgets = Object.values(data.budgets).filter((x) => ids.has(x.categoryId))
+    store.bulk({
+      removes: [
+        { kind: 'businesses', id: business.id },
+        ...mine.map((c) => ({ kind: 'categories' as const, id: c.id })),
+        ...rules.map((r) => ({ kind: 'rules' as const, id: r.id })),
+        ...budgets.map((x) => ({ kind: 'budgets' as const, id: x.categoryId })),
+      ],
+    })
+    toast('Negocio eliminado', {
+      action: {
+        label: 'Deshacer',
+        run: () => store.bulk({ lists: [{ kind: 'businesses', item: business }, ...mine.map((c) => ({ kind: 'categories' as const, item: c })), ...rules.map((r) => ({ kind: 'rules' as const, item: r })), ...budgets.map((x) => ({ kind: 'budgets' as const, item: x }))] }),
+      },
+    })
+    onClose()
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={business ? 'Editar negocio' : 'Nuevo negocio'}
+      footer={
+        <SaveBar
+          onSave={save}
+          label={business ? 'Guardar' : 'Crear negocio'}
+          left={
+            business ? (
+              <>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={archive}>
+                  {business.archived ? 'Restaurar' : 'Archivar'}
+                </button>
+                {!used ? (
+                  <button type="button" className="btn btn-danger btn-sm" onClick={del} aria-label="Eliminar negocio">
+                    <Trash2 size={16} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </>
+            ) : null
+          }
+        />
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? err : undefined} hint="Por ejemplo: Pollos, Colmado o Páginas web.">
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus={!business} autoComplete="off" />
+        </Field>
+        <ColorPicker value={color} onChange={setColor} />
+        <IconPicker value={icon} color={color} onChange={setIcon} />
+        {business ? (
+          mine.length ? (
+            <div>
+              <div className="label">Sus categorías</div>
+              <ul className="flex flex-wrap gap-2">
+                {mine.map((c) => (
+                  <li key={c.id} className="badge">
+                    {c.name} · {c.kind === 'income' ? 'ingreso' : 'gasto'}
+                    {c.archived ? ' · archivada' : ''}
+                  </li>
+                ))}
+              </ul>
+              {used && !business.archived ? <p className="hint mt-1.5">Ya tiene movimientos: si lo cierras, archívalo y su historial se queda.</p> : null}
+            </div>
+          ) : null
+        ) : (
+          <p className="hint">Le creamos dos categorías con su nombre: una para lo que entra y otra para lo que gasta. Luego puedes agregarle más.</p>
+        )}
       </div>
     </Sheet>
   )

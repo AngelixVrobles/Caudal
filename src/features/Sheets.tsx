@@ -3,7 +3,8 @@ import { NAV } from '../app/nav'
 import { Sheet } from '../ui/Sheet'
 import { TxSheet } from './TxSheet'
 import { CaptureSheet } from './Capture'
-import { AccountSheet, AdjustSheet, BudgetSheet, CategorySheet, ContributeSheet, GoalSheet, RecurringSheet } from './forms'
+import { AccountSheet, AdjustSheet, BudgetSheet, BusinessSheet, CategorySheet, ContributeSheet, GoalSheet, RecurringSheet } from './forms'
+import { OwedNoteSheet, OwedPaySheet, OwedSheet } from './OwedSheets'
 import { SimulateSheet } from './Simulator'
 import { CsvImportSheet } from './CsvImport'
 import { Palette } from './Palette'
@@ -20,9 +21,11 @@ const SHORTCUTS: [string, string][] = [
   ['G luego P', 'Ir a Presupuesto'],
   ['G luego E', 'Ir a Metas'],
   ['G luego R', 'Ir a Recurrentes'],
+  ['G luego N', 'Ir a Negocios'],
   ['G luego C', 'Ir a Cuentas'],
   ['G luego O', 'Ir a Reportes'],
   ['G luego D', 'Ir a Deudas'],
+  ['G luego B', 'Ir a Me deben'],
   ['G luego A', 'Ir al Asistente'],
   ['G luego S', 'Ir a Ajustes'],
   ['?', 'Ver estos atajos'],
@@ -101,7 +104,15 @@ export function Sheets() {
     case 'budget':
       return <BudgetSheet key={`bud-${sheet.categoryId}`} categoryId={sheet.categoryId} onClose={close} />
     case 'category':
-      return <CategorySheet key={`cat-${sheet.category?.id ?? 'new'}`} category={sheet.category} onClose={close} />
+      return <CategorySheet key={`cat-${sheet.category?.id ?? 'new'}`} category={sheet.category} draft={sheet.draft} onClose={close} />
+    case 'business':
+      return <BusinessSheet key={`biz-${sheet.business?.id ?? 'new'}`} business={sheet.business} onClose={close} />
+    case 'owed':
+      return <OwedSheet key={`owed-${sheet.owed?.id ?? 'new'}`} owed={sheet.owed} draft={sheet.draft} onClose={close} />
+    case 'owedPay':
+      return <OwedPaySheet key={`pay-${sheet.owed.id}`} owed={sheet.owed} onClose={close} />
+    case 'owedNote':
+      return <OwedNoteSheet key={`note-${sheet.person}`} person={sheet.person} onClose={close} />
     case 'simulate':
       return <SimulateSheet onClose={close} />
     case 'csv':

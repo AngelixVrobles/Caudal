@@ -24,9 +24,11 @@ import { Movimientos } from '../screens/Movimientos'
 import { Presupuesto } from '../screens/Presupuesto'
 import { Metas } from '../screens/Metas'
 import { Recurrentes } from '../screens/Recurrentes'
+import { Negocios } from '../screens/Negocios'
 import { Cuentas } from '../screens/Cuentas'
 import { Reportes } from '../screens/Reportes'
 import { Deudas } from '../screens/Deudas'
+import { MeDeben } from '../screens/MeDeben'
 import { Asistente } from '../screens/Asistente'
 import { Ajustes } from '../screens/Ajustes'
 
@@ -134,6 +136,11 @@ function Sidebar({ route }: { route: Route }) {
   const inst = useInstall()
   const { dk, full, canFull } = useWindowOptions()
   const d = dk.d
+  const navRef = useRef<HTMLElement>(null)
+  // On a short screen the list scrolls: keep the section you are in where you can see it.
+  useEffect(() => {
+    navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+  }, [route])
   return (
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col border-r border-divider bg-canvas px-3 py-5 lg:flex" aria-label="Barra lateral">
       <div className="mx-2 flex items-center justify-between">
@@ -169,7 +176,7 @@ function Sidebar({ route }: { route: Route }) {
           {isMac ? '⌘K' : 'Ctrl K'}
         </span>
       </button>
-      <nav aria-label="Secciones" className="-mx-1 mt-5 flex-1 overflow-y-auto px-1">
+      <nav ref={navRef} aria-label="Secciones" className="-mx-1 mt-5 flex-1 overflow-y-auto overscroll-contain px-1">
         <ul className="flex flex-col gap-0.5">
           {NAV.map((n) => {
             const on = route === n.id
@@ -179,7 +186,7 @@ function Sidebar({ route }: { route: Route }) {
                   href={`#${n.id}`}
                   aria-current={on ? 'page' : undefined}
                   title={n.hint}
-                  className={`flex min-h-[44px] items-center gap-3 rounded-full px-3.5 text-[15px] transition-colors ${on ? 'bg-raised font-semibold text-ink' : 'text-mute hover:bg-surface hover:text-ink'}`}
+                  className={`flex min-h-[44px] items-center gap-3 rounded-full px-3.5 text-[15px] transition-colors [@media(max-height:820px)]:min-h-[38px] ${on ? 'bg-raised font-semibold text-ink' : 'text-mute hover:bg-surface hover:text-ink'}`}
                 >
                   <n.icon size={20} aria-hidden="true" strokeWidth={on ? 2.2 : 1.9} />
                   {n.label}
@@ -465,12 +472,16 @@ function Screen({ route }: { route: Route }) {
       return <Metas />
     case 'recurrentes':
       return <Recurrentes />
+    case 'negocios':
+      return <Negocios />
     case 'cuentas':
       return <Cuentas />
     case 'reportes':
       return <Reportes />
     case 'deudas':
       return <Deudas />
+    case 'medeben':
+      return <MeDeben />
     case 'asistente':
       return <Asistente />
     case 'ajustes':

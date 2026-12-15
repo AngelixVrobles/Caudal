@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { ChevronDown, Copy, Plus, Trash2, X } from 'lucide-react'
+import { ChevronDown, Copy, HandCoins, Plus, Trash2, X } from 'lucide-react'
 import type { AppData, Category, Split, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { useDerived, openSheet } from '../app/state'
@@ -13,6 +13,7 @@ import { addDays, type ISODate } from '../lib/dates'
 import { convert } from '../lib/money'
 import { merchantKey, norm, uid } from '../lib/text'
 import { defaultAccount, guessCategory } from '../engine/parse'
+import { owedAfterTx } from '../engine/owed'
 
 type Kind = 'expense' | 'income' | 'transfer'
 
@@ -63,6 +64,8 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   const fid = useId()
   const src = tx ?? draft ?? {}
   const isAdjust = src.type === 'adjust'
+  // A loan you made or a payment back: the debt in «Me deben» follows this movement.
+  const link = tx ? ctx.owed.get(tx.id) : undefined
   const [kind, setKind] = useState<Kind>(src.type === 'income' || src.type === 'transfer' ? src.type : 'expense')
   const [amount, setAmount] = useState<number | null>(src.amount !== undefined ? Math.abs(src.amount) : null)
   const [adjustSign, setAdjustSign] = useState<1 | -1>((src.amount ?? 0) < 0 ? -1 : 1)
@@ -177,6 +180,14 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     setTried(true)
     const t = build()
     if (!t) return
+    if (link && tx) {
+      const acc = ctx.acc.get(t.accountId)
+      const r = owedAfterTx(link, { date: t.date, base: convert(Math.abs(t.amount), acc?.currency ?? ctx.s.baseCurrency, ctx.s.baseCurrency, ctx.s.rates), accountId: t.accountId })
+      store.bulk({ removeTxs: [tx], txs: [t], lists: [{ kind: 'receivables', item: r }] })
+      toast('Cambios guardados, también en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
+      onClose()
+      return
+    }
     store.saveTx(t, tx)
     if (makeRule && ruleOffer && categoryId) {
       store.upsert('rules', { id: uid(), match: ruleMatchFor(payee), categoryId, createdAt: Date.now() })
@@ -189,6 +200,12 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   }
   const del = () => {
     if (!tx) return
+    if (link) {
+      store.bulk({ removeTxs: [tx], lists: [{ kind: 'receivables', item: owedAfterTx(link, null) }] })
+      toast(link.role === 'pay' ? 'Pago eliminado: vuelve a contar en lo que te deben' : 'Movimiento eliminado; el préstamo sigue en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
+      onClose()
+      return
+    }
     store.removeTx(tx)
     toast('Movimiento eliminado', { action: { label: 'Deshacer', run: () => store.saveTx(tx) } })
     onClose()
@@ -214,7 +231,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     )
   }
 
-  const title = isAdjust ? 'Ajuste de saldo' : tx ? 'Editar movimiento' : kind === 'income' ? 'Nuevo ingreso' : kind === 'transfer' ? 'Nueva transferencia' : 'Nuevo gasto'
+  const title = link?.role === 'out' ? 'Préstamo' : link?.r.kind === 'loan' ? 'Te devolvieron' : isAdjust ? 'Ajuste de saldo' : tx ? 'Editar movimiento' : kind === 'income' ? 'Nuevo ingreso' : kind === 'transfer' ? 'Nueva transferencia' : 'Nuevo gasto'
 
   return (
     <Sheet
@@ -228,7 +245,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
               <button type="button" className="btn btn-danger btn-sm" onClick={del}>
                 <Trash2 size={16} aria-hidden="true" /> Eliminar
               </button>
-              {!isAdjust ? (
+              {!isAdjust && !link ? (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={duplicate}>
                   <Copy size={16} aria-hidden="true" /> Duplicar
                 </button>
@@ -250,7 +267,20 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
           save()
         }}
       >
-        {!isAdjust ? (
+        {link ? (
+          <div className="flex items-start gap-3 rounded-[16px] bg-raised p-3.5">
+            <HandCoins size={20} className="mt-0.5 shrink-0 text-mute" aria-hidden="true" />
+            <div className="min-w-0 flex-1 text-sm">
+              <p>
+                {link.role === 'out' ? `Es el préstamo a ${link.r.person}` : `Es un pago de ${link.r.person}`}
+                {link.r.concept && link.r.concept !== 'Préstamo' ? ` por ${link.r.concept}` : ''}. Si lo cambias aquí, también cambia en «Me deben».
+              </p>
+              <button type="button" className="link mt-1 text-sm" onClick={() => openSheet({ kind: 'owed', owed: link.r })}>
+                Ver la deuda
+              </button>
+            </div>
+          </div>
+        ) : !isAdjust ? (
           <Segmented<Kind>
             label="Tipo de movimiento"
             value={kind}
@@ -326,7 +356,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
                 </div>
                 {!catTouched && categoryId && guessed.source ? (
                   <p className="hint mt-1.5">
-                    {guessed.source === 'rule' ? 'Elegida por una de tus reglas.' : guessed.source === 'history' ? 'Elegida porque así la categorizaste antes.' : 'Sugerida por el nombre del comercio.'}
+                    {guessed.source === 'rule' ? 'Elegida por una de tus reglas.' : guessed.source === 'history' ? 'Elegida porque así la categorizaste antes.' : guessed.source === 'business' ? 'Elegida por el nombre de tu negocio.' : 'Sugerida por el nombre del comercio.'}
                   </p>
                 ) : null}
               </div>

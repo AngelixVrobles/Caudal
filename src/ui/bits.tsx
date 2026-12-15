@@ -16,6 +16,21 @@ export function Tile({ icon, color, size = 40, className = '' }: { icon: string;
   )
 }
 
+/** A person's initials in a circle: for people, where an icon would say nothing. */
+export function Avatar({ name, size = 40 }: { name: string; size?: number }) {
+  const letters = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase())
+    .join('')
+  return (
+    <span className="grid shrink-0 place-items-center rounded-full bg-raised font-semibold" style={{ width: size, height: size, fontSize: Math.round(size * 0.34) }} aria-hidden="true">
+      {letters || '?'}
+    </span>
+  )
+}
+
 export function SectionHead({ title, action, id }: { title: string; action?: ReactNode; id?: string }) {
   return (
     <div className="mb-3 flex items-center justify-between gap-3">

@@ -86,6 +86,8 @@ export function Onboarding() {
         ...d.goals.map((item) => ({ kind: 'goals' as const, item })),
         ...d.budgets.map((item) => ({ kind: 'budgets' as const, item })),
         ...d.rules.map((item) => ({ kind: 'rules' as const, item })),
+        ...d.businesses.map((item) => ({ kind: 'businesses' as const, item })),
+        ...d.receivables.map((item) => ({ kind: 'receivables' as const, item })),
       ],
     })
   }

@@ -193,7 +193,10 @@ export interface Draft {
 const catList = (data: AppData, kind?: 'expense' | 'income') =>
   data.categories
     .filter((c) => !c.archived && (!kind || c.kind === kind))
-    .map((c) => `${c.id}=${c.name}`)
+    .map((c) => {
+      const biz = c.businessId ? data.businesses.find((b) => b.id === c.businessId) : undefined
+      return `${c.id}=${c.name}${biz ? ` (negocio ${biz.name})` : ''}`
+    })
     .join(', ')
 
 const num = (v: unknown): number | null => {

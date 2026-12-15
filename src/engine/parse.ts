@@ -1,5 +1,5 @@
 // Turns a line like "350 colmado ayer con visa #casa" into a transaction draft.
-import type { AppData, Account } from '../data/types'
+import type { AppData, Account, Tx } from '../data/types'
 import { MERCHANTS, KEYWORDS } from '../data/defaults'
 import { parseAmount } from '../lib/money'
 import { addDays, daysInMonth, parseISO, toISO, type ISODate } from '../lib/dates'
@@ -13,7 +13,7 @@ export interface Parsed {
   dateFound: boolean
   payee: string
   categoryId?: string
-  categorySource?: 'rule' | 'history' | 'merchant' | 'keyword' | 'type'
+  categorySource?: 'rule' | 'history' | 'business' | 'merchant' | 'keyword' | 'type'
   accountId?: string
   toAccountId?: string
   tags: string[]
@@ -233,6 +233,40 @@ function matchMerchant(text: string): [string, string] | null {
   return null
 }
 
+/** "pollos", "pollo": one stem, so a word finds a name whatever its number. */
+export function stem(w: string): string {
+  let s = w
+  if (s.length > 3 && s.endsWith('s')) s = s.slice(0, -1)
+  // mensualidades → mensualidade → mensualidad
+  if (s.length > 5 && s.endsWith('e') && !/[aeiou]e$/.test(s)) s = s.slice(0, -1)
+  return s
+}
+
+const nameStems = (name: string) =>
+  norm(name)
+    .split(/[^a-z0-9ñ]+/)
+    .filter((w) => w.length >= 3 && !STOP.has(w))
+    .map(stem)
+
+/**
+ * A category of one of your businesses whose name, or its business's name, you said: "vendí pollos" finds Pollos.
+ * A category named in the words wins over the business's first category of that kind.
+ */
+function businessCategory(data: AppData, type: 'expense' | 'income', words: string[]): { id: string; since: number } | undefined {
+  if (!data.businesses.length) return undefined
+  const said = new Set(words.map((w) => stem(norm(w))).filter((w) => w.length >= 3))
+  if (!said.size) return undefined
+  const hit = (name: string) => nameStems(name).some((w) => said.has(w))
+  let byBiz: { id: string; since: number } | undefined
+  for (const b of data.businesses) {
+    if (b.archived) continue
+    const cats = data.categories.filter((c) => c.businessId === b.id && c.kind === type && !c.archived).sort((x, y) => x.order - y.order)
+    for (const c of cats) if (hit(c.name)) return { id: c.id, since: b.createdAt }
+    if (!byBiz && cats.length && hit(b.name)) byBiz = { id: cats[0].id, since: b.createdAt }
+  }
+  return byBiz
+}
+
 export function guessCategory(
   data: AppData,
   payee: string,
@@ -243,11 +277,18 @@ export function guessCategory(
   const np = norm(payee)
   for (const r of data.rules) if (r.match && np.includes(r.match) && exists(r.categoryId)) return { id: r.categoryId, source: 'rule', rename: r.rename }
   const key = merchantKey(payee)
-  if (key) {
-    for (const t of data.txs) {
-      if (t.type === type && t.categoryId && merchantKey(t.payee) === key && exists(t.categoryId)) return { id: t.categoryId, source: 'history' }
-    }
-  }
+  let hist: Tx | undefined
+  if (key)
+    for (const t of data.txs)
+      if (t.type === type && t.categoryId && merchantKey(t.payee) === key && exists(t.categoryId)) {
+        hist = t
+        break
+      }
+  const biz = businessCategory(data, type, words)
+  // What you chose before wins, unless the business it names came later: then the business takes over.
+  const histIsBiz = !!hist && data.categories.some((c) => c.id === hist.categoryId && !!c.businessId && data.businesses.some((b) => b.id === c.businessId))
+  if (hist?.categoryId && (!biz || histIsBiz || hist.createdAt >= biz.since)) return { id: hist.categoryId, source: 'history' }
+  if (biz) return { id: biz.id, source: 'business' }
   const m = matchMerchant(np)
   if (m && exists(m[1])) return { id: m[1], source: 'merchant' }
   const joined = ` ${words.join(' ')} `
