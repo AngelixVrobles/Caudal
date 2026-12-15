@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AppWindow, Cloud, CloudOff, Ellipsis, Eye, EyeOff, Info, LockKeyhole, Maximize2, Minimize2, MonitorDown, Plus, Search, Settings, TriangleAlert, X } from 'lucide-react'
+import { AppWindow, Cloud, CloudOff, Ellipsis, Eye, EyeOff, Info, LockKeyhole, Maximize2, Minimize2, MonitorDown, MonitorSmartphone, Plus, Search, Settings, TriangleAlert, X } from 'lucide-react'
 import { store, useData, useSettings, useStatus } from '../data/store'
 import { go, openSheet, togglePrivacy, useRoute, useUI, type Route } from './state'
 import { NAV, navOf } from './nav'
@@ -10,6 +10,9 @@ import { Confirm, type ConfirmReq } from '../ui/Confirm'
 import { Sheets } from '../features/Sheets'
 import { DesktopBridge, installDesktop, useDesktop } from '../features/desktop'
 import { canFullscreen, toggleFullscreen, useFullscreen } from '../features/fullscreen'
+import { installApp, useInstall } from '../features/install'
+import { downloadBackup, useLastBackup } from '../features/files'
+import { WEB } from './target'
 import { Onboarding } from '../features/Onboarding'
 import { PinLock } from '../features/PinLock'
 import { lockNow, useLocked, usePinOn } from '../features/pin'
@@ -84,8 +87,9 @@ function useShortcuts(on: boolean) {
 
 function SyncLine() {
   const st = useStatus()
-  const [icon, text, tone] =
-    st.mode === 'local'
+  const [icon, text, tone] = WEB
+    ? [MonitorSmartphone, 'Guardado en tu dispositivo', 'text-mute']
+    : st.mode === 'local'
       ? [CloudOff, 'Solo en este navegador', 'text-mute']
       : st.readOnly
         ? [TriangleAlert, 'Solo lectura', 'text-warn']
@@ -115,6 +119,7 @@ const sideItem = 'flex min-h-[40px] items-center gap-3 rounded-full px-3.5 text-
 function Sidebar({ route }: { route: Route }) {
   const ui = useUI()
   const pin = usePinOn()
+  const inst = useInstall()
   const { dk, full, canFull } = useWindowOptions()
   const d = dk.d
   return (
@@ -187,6 +192,10 @@ function Sidebar({ route }: { route: Route }) {
         ) : d?.install.open && dk.install === 'installed' && !dk.inApp ? (
           <button type="button" onClick={() => void d.install.open?.()} className={sideItem}>
             <AppWindow size={18} aria-hidden="true" /> Abrir en su ventana
+          </button>
+        ) : WEB && inst.canPrompt && !inst.standalone ? (
+          <button type="button" onClick={() => void installApp()} className={sideItem}>
+            <MonitorDown size={18} aria-hidden="true" /> Instalar Caudal
           </button>
         ) : null}
         {pin ? (
@@ -290,6 +299,58 @@ function Banner({ tone, children, onClose }: { tone: 'info' | 'warn'; children: 
   )
 }
 
+const DAY = 86_400_000
+
+/** The web app's nudges, one at a time: install it, then keep a backup now and then. */
+function WebNudge() {
+  const s = useSettings()
+  const data = useData()
+  const inst = useInstall()
+  const last = useLastBackup()
+  const [hidden, setHidden] = useState(() => ({
+    install: localGet('caudal:install-hide') === '1',
+    backup: Number(localGet('caudal:backup-snooze')) > Date.now(),
+  }))
+  const now = Date.now()
+  if (!inst.standalone && !inst.installed && (inst.canPrompt || inst.ios) && !hidden.install)
+    return (
+      <Banner
+        tone="info"
+        onClose={() => {
+          setHidden({ ...hidden, install: true })
+          localSet('caudal:install-hide', '1')
+        }}
+      >
+        <strong className="font-semibold">Instala Caudal.</strong> Se abre como una app, sin la barra del navegador.{' '}
+        {inst.canPrompt ? (
+          <button type="button" className="link font-semibold" onClick={() => void installApp()}>
+            Instalar
+          </button>
+        ) : (
+          'En Safari, toca Compartir y elige agregarla a la pantalla de inicio.'
+        )}
+      </Banner>
+    )
+  // Remind once there is something worth keeping: no backup in a month, or none yet after a week of use.
+  const due = last === null ? now - s.createdAt > 7 * DAY : now - last > 30 * DAY
+  if (!s.demo && data.txs.length >= 10 && due && !hidden.backup)
+    return (
+      <Banner
+        tone="info"
+        onClose={() => {
+          setHidden({ ...hidden, backup: true })
+          localSet('caudal:backup-snooze', String(now + 14 * DAY))
+        }}
+      >
+        <strong className="font-semibold">Guarda una copia.</strong> Tus datos viven solo en este dispositivo: si lo pierdes o cambias de teléfono, el respaldo es lo que te queda.{' '}
+        <button type="button" className="link font-semibold" onClick={() => void downloadBackup()}>
+          Descargar respaldo
+        </button>
+      </Banner>
+    )
+  return null
+}
+
 function Banners() {
   const st = useStatus()
   const s = useSettings()
@@ -301,7 +362,7 @@ function Banners() {
         <Banner tone="warn">Esta vista ya no permite guardar cambios. Puedes consultar tus datos, pero lo que edites no se guardará.</Banner>
       ) : null}
       {st.slow && !st.confirmed ? <Banner tone="info">Conectar con tu cuenta está tardando más de lo normal. Te mostramos lo último guardado en este dispositivo.</Banner> : null}
-      {st.mode === 'local' && !hideLocal ? (
+      {st.mode === 'local' && !WEB && !hideLocal ? (
         <Banner
           tone="info"
           onClose={() => {
@@ -332,11 +393,26 @@ function Banners() {
           </button>
         </Banner>
       ) : null}
+      {WEB ? <WebNudge /> : null}
       {ask ? <Confirm req={ask} onClose={() => setAsk(null)} /> : null}
     </>
   )
 }
 
+function localGet(k: string) {
+  try {
+    return localStorage.getItem(k)
+  } catch {
+    return null
+  }
+}
+function localSet(k: string, v: string) {
+  try {
+    localStorage.setItem(k, v)
+  } catch {
+    /* ignore */
+  }
+}
 function sessionStorageGet(k: string) {
   try {
     return sessionStorage.getItem(k)
@@ -372,7 +448,8 @@ function Screen({ route }: { route: Route }) {
     case 'deudas':
       return <Deudas />
     case 'asistente':
-      return <Asistente />
+      // The web app has no assistant: it needs Claude.
+      return WEB ? <Inicio /> : <Asistente />
     case 'ajustes':
       return <Ajustes />
     default:
@@ -466,6 +543,7 @@ export function writeErrorText(code: string): string {
   if (code === 'revoked' || code === 'not_granted') return 'Esta vista ya no permite guardar cambios. Descarga un respaldo en Ajustes para no perder nada.'
   if (code === 'resource_exhausted') return 'Se llenó el espacio de tu cuenta y algunos cambios no se guardaron. Descarga un respaldo en Ajustes y borra lo que ya no uses.'
   if (code === 'invalid_argument') return 'Un cambio no se pudo guardar. Acorta la nota o el adjunto e intenta de nuevo.'
+  if (code === 'local_full') return 'Este navegador no dejó guardar tus últimos cambios. Descarga un respaldo en Ajustes y libera espacio en el dispositivo.'
   return 'No se pudo guardar un cambio. Revisa tu conexión e intenta de nuevo.'
 }
 export const reportWriteError = (code: string) => toast(writeErrorText(code), { tone: 'error', ms: 6000 })

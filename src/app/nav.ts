@@ -1,5 +1,6 @@
 import { ArrowLeftRight, ChartColumnBig, ChartPie, House, Landmark, Repeat, Settings, Sparkles, Target, TrendingDown, type LucideIcon } from 'lucide-react'
 import type { Route } from './state'
+import { WEB } from './target'
 
 export interface RouteMeta {
   id: Route
@@ -10,7 +11,7 @@ export interface RouteMeta {
   hint: string
 }
 
-export const NAV: RouteMeta[] = [
+const ALL: RouteMeta[] = [
   { id: 'inicio', label: 'Inicio', icon: House, key: 'i', hint: 'Disponible hoy, alertas y resumen' },
   { id: 'movimientos', label: 'Movimientos', icon: ArrowLeftRight, key: 'm', hint: 'Gastos, ingresos y transferencias' },
   { id: 'presupuesto', label: 'Presupuesto', icon: ChartPie, key: 'p', hint: 'Límites y cómo vas este mes' },
@@ -22,5 +23,8 @@ export const NAV: RouteMeta[] = [
   { id: 'asistente', label: 'Asistente', icon: Sparkles, key: 'a', hint: 'Pregunta lo que sea sobre tu dinero' },
   { id: 'ajustes', label: 'Ajustes', icon: Settings, key: 's', hint: 'Moneda, método, privacidad y datos' },
 ]
+
+/** The web app has no assistant: it needs Claude. */
+export const NAV: RouteMeta[] = WEB ? ALL.filter((n) => n.id !== 'asistente') : ALL
 
 export const navOf = (r: Route) => NAV.find((n) => n.id === r) ?? NAV[0]

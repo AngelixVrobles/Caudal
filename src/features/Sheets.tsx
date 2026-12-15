@@ -8,12 +8,13 @@ import { SimulateSheet } from './Simulator'
 import { CsvImportSheet } from './CsvImport'
 import { Palette } from './Palette'
 import { canFullscreen } from './fullscreen'
+import { WEB } from '../app/target'
 
 const SHORTCUTS: [string, string][] = [
   ['N', 'Agregar movimiento'],
   ['/  o  Ctrl K', 'Buscar o agregar al instante'],
   ['P', 'Ocultar o mostrar montos'],
-  ['F', 'Pantalla completa, sin la barra de Claude'],
+  ['F', WEB ? 'Pantalla completa, sin la barra del navegador' : 'Pantalla completa, sin la barra de Claude'],
   ['G luego I', 'Ir a Inicio'],
   ['G luego M', 'Ir a Movimientos'],
   ['G luego P', 'Ir a Presupuesto'],
@@ -64,7 +65,7 @@ function ShortcutsSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet open onClose={onClose} title="Atajos de teclado">
       <dl className="divide-y divide-divider">
-        {SHORTCUTS.filter(([k]) => k !== 'F' || canFullscreen()).map(([k, v]) => (
+        {SHORTCUTS.filter(([k]) => (k !== 'F' || canFullscreen()) && !(WEB && k === 'G luego A')).map(([k, v]) => (
           <div key={k} className="flex items-center justify-between gap-4 py-2.5">
             <dt className="text-[15px]">{v}</dt>
             <dd>

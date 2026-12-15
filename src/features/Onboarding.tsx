@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { ArrowLeft, Bell, Camera, Lock, Wallet } from 'lucide-react'
 import type { Account, AccountType, BudgetMethod, Freq, Recurring } from '../data/types'
 import { store } from '../data/store'
@@ -11,6 +11,9 @@ import { uid } from '../lib/text'
 import { AmountInput, Field } from '../ui/Field'
 import { Logo } from '../ui/Logo'
 import { Tile } from '../ui/bits'
+import { toast } from '../ui/toast'
+import { WEB } from '../app/target'
+import { markBackup, readBackup } from './files'
 
 const ACC_CHOICES: AccountType[] = ['checking', 'cash', 'credit', 'savings', 'wallet']
 
@@ -25,9 +28,9 @@ function nextPayday(today: ISODate): ISODate {
 
 const FEATURES = [
   { icon: Wallet, title: 'Cuánto puedes gastar hoy', body: 'Un número claro que ya descuenta tus pagos fijos y tu ahorro.' },
-  { icon: Camera, title: 'Captura en segundos', body: 'Escribe «350 colmado», dicta o tómale foto a la factura.' },
+  { icon: Camera, title: 'Captura en segundos', body: WEB ? 'Escribe «350 colmado» o díctalo, y Caudal pone la categoría.' : 'Escribe «350 colmado», dicta o tómale foto a la factura.' },
   { icon: Bell, title: 'Sin sorpresas', body: 'Suscripciones, alzas de precio y pagos que vienen, con aviso.' },
-  { icon: Lock, title: 'Tus datos son tuyos', body: 'Privados para ti, con modo privado y bloqueo con PIN.' },
+  { icon: Lock, title: 'Tus datos son tuyos', body: WEB ? 'Se quedan en tu dispositivo, con modo privado y bloqueo con PIN.' : 'Privados para ti, con modo privado y bloqueo con PIN.' },
 ]
 
 export function Onboarding() {
@@ -46,7 +49,19 @@ export function Onboarding() {
   const [freq, setFreq] = useState<Freq>('semimonthly')
   const [payDate, setPayDate] = useState<ISODate>(() => nextPayday(today))
   const [busy, setBusy] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
   const total = 4
+
+  // Coming from another copy of Caudal (in Claude, or another phone): start from its backup.
+  const restore = async (f: File | undefined) => {
+    if (!f) return
+    const b = await readBackup(f)
+    if ('error' in b) return toast(b.error, { tone: 'error' })
+    const r = store.importAll(b.raw)
+    if (!r.ok) return toast('No se pudo restaurar el respaldo.', { tone: 'error' })
+    markBackup()
+    toast(`Respaldo restaurado: ${r.count} elementos`)
+  }
 
   const demo = () => {
     setBusy(true)
@@ -132,6 +147,26 @@ export function Onboarding() {
               </button>
             </div>
             <p className="mt-4 text-[13px] text-faint">Los datos de ejemplo se borran con un toque cuando quieras empezar en serio.</p>
+            {WEB ? (
+              <p className="mt-1 text-[13px] text-mute">
+                ¿Ya usabas Caudal?{' '}
+                <button type="button" className="link inline-flex min-h-[44px] items-center font-semibold" onClick={() => file.current?.click()}>
+                  Restaurar un respaldo
+                </button>
+                <input
+                  ref={file}
+                  type="file"
+                  accept="application/json,.json"
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(e) => {
+                    void restore(e.target.files?.[0])
+                    e.target.value = ''
+                  }}
+                />
+              </p>
+            ) : null}
           </div>
           <ul className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
             {FEATURES.map((f) => (

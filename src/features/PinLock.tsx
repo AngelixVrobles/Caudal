@@ -4,6 +4,7 @@ import { Sheet } from '../ui/Sheet'
 import { toast } from '../ui/toast'
 import { checkPin, pinLength, setPin, unlock, waitSeconds } from './pin'
 import { Logo } from '../ui/Logo'
+import { WEB } from '../app/target'
 
 function Dots({ n, filled, error }: { n: number; filled: number; error?: boolean }) {
   return (
@@ -99,7 +100,9 @@ export function PinLock() {
       </button>
       {forgot ? (
         <p className="max-w-[44ch] text-center text-sm text-mute">
-          Por seguridad no se puede recuperar. Para quitarlo, borra los datos de este sitio en la configuración de tu navegador. Lo que guardaste en Claude no se pierde; lo guardado solo en este navegador, sí.
+          {WEB
+            ? 'Por seguridad no se puede recuperar. Para quitarlo, borra los datos de este sitio en la configuración de tu navegador. Eso también borra tus movimientos: después podrás restaurar tu último respaldo.'
+            : 'Por seguridad no se puede recuperar. Para quitarlo, borra los datos de este sitio en la configuración de tu navegador. Lo que guardaste en Claude no se pierde; lo guardado solo en este navegador, sí.'}
         </p>
       ) : null}
     </div>

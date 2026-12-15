@@ -142,7 +142,7 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
           </div>
         ) : null}
         <Field label="Nombre" htmlFor={`${fid}-n`} error={nameErr}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Popular débito, Efectivo, Qik…" maxLength={40} autoFocus={!account} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Popular débito, Efectivo, Qik…" maxLength={40} autoFocus={!account} data-autofocus={!account ? '' : undefined} />
         </Field>
         <fieldset>
           <legend className="label">Tipo</legend>
@@ -603,7 +603,7 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
           ]}
         />
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, alquiler, luz'} maxLength={48} autoFocus={!rec && !draft} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, alquiler, luz'} maxLength={48} autoFocus={!rec && !draft} data-autofocus={!rec && !draft ? '' : undefined} />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? errs.amount : undefined} hint={monthlyEq && freq !== 'monthly' ? `≈ ${money(monthlyEq)} al mes` : undefined}>

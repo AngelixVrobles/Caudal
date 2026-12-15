@@ -140,12 +140,14 @@ function lsGet(key: string): string | null {
     return null
   }
 }
-function lsSet(key: string, value: string | null) {
+/** False when the browser refused the write (storage full or blocked). */
+function lsSet(key: string, value: string | null): boolean {
   try {
     if (value === null) localStorage.removeItem(LS_PREFIX + key)
     else localStorage.setItem(LS_PREFIX + key, value)
+    return true
   } catch {
-    /* storage full or blocked: the db stays the source of truth */
+    return false
   }
 }
 
@@ -165,6 +167,7 @@ class Store {
   private unsub: (() => void) | null = null
   private slowTimer = 0
   private persistTimer = 0
+  private persistFailed = false
   private started = false
   onWriteError: WriteErrorHandler | null = null
 
@@ -242,10 +245,22 @@ class Store {
 
   private schedulePersist() {
     window.clearTimeout(this.persistTimer)
-    this.persistTimer = window.setTimeout(() => {
-      const docs = Object.fromEntries(this.effective)
-      lsSet(this.cacheKey(), JSON.stringify({ v: 1, docs }))
-    }, 400)
+    this.persistTimer = window.setTimeout(() => this.persistNow(), 400)
+  }
+
+  private persistNow() {
+    this.persistTimer = 0
+    const ok = lsSet(this.cacheKey(), JSON.stringify({ v: 1, docs: Object.fromEntries(this.effective) }))
+    // With the account, this copy is only a cache. In local mode it is the data itself: say so once.
+    if (!ok && this.status.mode === 'local' && !this.persistFailed) this.onWriteError?.('local_full')
+    this.persistFailed = !ok
+  }
+
+  /** Write a pending local copy right away: the page is closing or going to the background. */
+  persistPending() {
+    if (!this.persistTimer) return
+    window.clearTimeout(this.persistTimer)
+    this.persistNow()
   }
 
   private listen() {
