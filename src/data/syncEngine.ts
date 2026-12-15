@@ -1,4 +1,4 @@
-import { store, type DocJson } from './store'
+import { mergeItem, store, type DocJson } from './store'
 import {
   hasDirty, markAllPaths, markDirty, newCode, setOnDirty, setSaved, setSyncInfo, syncInfo, syncSaved, writeSaved, type SyncAvailability, type SyncSaved,
 } from '../features/sync'
@@ -170,7 +170,7 @@ const isOffline = () => navigator.onLine === false
 // --- merging ---------------------------------------------------------------------------------------
 
 /** The other device's copy, with this device's value at every path it has not sent yet. */
-function rebase(remote: Json, dirty: Record<string, number>, local: Json | undefined): Json {
+function rebase(docId: string, remote: Json, dirty: Record<string, number>, local: Json | undefined): Json {
   const out: Json = { ...remote }
   if (isPlain(out.items)) out.items = { ...out.items }
   for (const path of Object.keys(dirty)) {
@@ -186,7 +186,7 @@ function rebase(remote: Json, dirty: Record<string, number>, local: Json | undef
     const lv = isPlain(local?.[k]) ? (local[k] as Json)[id] : undefined
     const items: Json = isPlain(out[k]) ? (out[k] as Json) : {}
     if (lv === undefined) delete items[id]
-    else items[id] = lv
+    else items[id] = k === 'items' ? mergeItem(docId, id, items[id], lv) : lv
     out[k] = items
   }
   return out
@@ -198,7 +198,7 @@ function merge(s: SyncSaved, list: Opened[]) {
   const changes = new Map<string, Json | null>()
   for (const { docId, v, doc } of list) {
     const dirty = s.dirty[docId]
-    changes.set(docId, dirty && Object.keys(dirty).length ? rebase(doc, dirty, store.localDoc(docId)) : doc)
+    changes.set(docId, dirty && Object.keys(dirty).length ? rebase(docId, doc, dirty, store.localDoc(docId)) : doc)
     s.vs[docId] = v
   }
   store.applyRemote(changes)
