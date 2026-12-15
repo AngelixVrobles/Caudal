@@ -65,7 +65,7 @@ function ShortcutsSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet open onClose={onClose} title="Atajos de teclado">
       <dl className="divide-y divide-divider">
-        {SHORTCUTS.filter(([k]) => (k !== 'F' || canFullscreen()) && !(WEB && k === 'G luego A')).map(([k, v]) => (
+        {SHORTCUTS.filter(([k]) => k !== 'F' || canFullscreen()).map(([k, v]) => (
           <div key={k} className="flex items-center justify-between gap-4 py-2.5">
             <dt className="text-[15px]">{v}</dt>
             <dd>

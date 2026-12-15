@@ -13,13 +13,21 @@ interface Props {
 }
 
 /** A modal sheet: native <dialog> (focus trap, Esc), bottom sheet on phones, panel on desktop. */
+/** Back to the control that opened a sheet, unless something else has taken the focus since (a field, another sheet). */
+function restoreFocus(el: HTMLElement | null) {
+  const now = document.activeElement
+  if (el?.isConnected && el !== document.body && (!now || now === document.body || !now.isConnected)) el.focus({ preventScroll: true })
+}
+
 export function Sheet({ open, onClose, title, subtitle, children, footer, wide, headerExtra }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
+  const returnTo = useRef<HTMLElement | null>(null)
   const id = useId()
   useEffect(() => {
     const d = ref.current
     if (!d) return
     if (open && !d.open) {
+      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       try {
         d.showModal()
       } catch {
@@ -29,12 +37,17 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
       // On touch screens only fields made for typing right away ("always") do: elsewhere the keyboard would cover the sheet.
       const f = d.querySelector<HTMLElement>('[data-autofocus]')
       if (f && (f.dataset.autofocus === 'always' || window.matchMedia('(pointer: fine)').matches)) f.focus()
-    } else if (!open && d.open) d.close()
+    } else if (!open && d.open) {
+      d.close()
+      restoreFocus(returnTo.current)
+    }
   }, [open])
   useEffect(() => {
     const d = ref.current
+    const back = returnTo
     return () => {
       if (d?.open) d.close()
+      restoreFocus(back.current)
     }
   }, [])
   return (

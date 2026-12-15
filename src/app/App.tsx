@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AppWindow, Cloud, CloudOff, Ellipsis, Eye, EyeOff, Info, LockKeyhole, Maximize2, Minimize2, MonitorDown, MonitorSmartphone, Plus, Search, Settings, TriangleAlert, X } from 'lucide-react'
+import { AppWindow, Cloud, CloudOff, Ellipsis, Eye, EyeOff, Info, LockKeyhole, Maximize2, Minimize2, MonitorDown, MonitorSmartphone, Plus, RefreshCw, Search, Settings, TriangleAlert, X } from 'lucide-react'
 import { store, useData, useSettings, useStatus } from '../data/store'
 import { go, openSheet, togglePrivacy, useRoute, useUI, type Route } from './state'
 import { NAV, navOf } from './nav'
@@ -8,10 +8,13 @@ import { Logo } from '../ui/Logo'
 import { Toaster, toast } from '../ui/toast'
 import { Confirm, type ConfirmReq } from '../ui/Confirm'
 import { Sheets } from '../features/Sheets'
+import { DictationSetup } from '../features/Dictation'
 import { DesktopBridge, installDesktop, useDesktop } from '../features/desktop'
 import { canFullscreen, toggleFullscreen, useFullscreen } from '../features/fullscreen'
 import { installApp, useInstall } from '../features/install'
 import { downloadBackup, useLastBackup } from '../features/files'
+import { setSyncInfo, useSync } from '../features/sync'
+import { syncErrorText } from '../features/syncText'
 import { WEB } from './target'
 import { Onboarding } from '../features/Onboarding'
 import { PinLock } from '../features/PinLock'
@@ -87,8 +90,17 @@ function useShortcuts(on: boolean) {
 
 function SyncLine() {
   const st = useStatus()
+  const sync = useSync()
   const [icon, text, tone] = WEB
-    ? [MonitorSmartphone, 'Guardado en tu dispositivo', 'text-mute']
+    ? sync.phase === 'off'
+      ? [MonitorSmartphone, 'Guardado en tu dispositivo', 'text-mute']
+      : sync.phase === 'idle'
+        ? [Cloud, 'Sincronizado', 'text-mute']
+        : sync.phase === 'offline'
+          ? [CloudOff, 'Sin conexión', 'text-mute']
+          : sync.phase === 'error'
+            ? [TriangleAlert, 'No se pudo sincronizar', 'text-warn']
+            : [RefreshCw, 'Sincronizando…', 'text-mute']
     : st.mode === 'local'
       ? [CloudOff, 'Solo en este navegador', 'text-mute']
       : st.readOnly
@@ -307,11 +319,18 @@ function WebNudge() {
   const data = useData()
   const inst = useInstall()
   const last = useLastBackup()
+  const sync = useSync()
   const [hidden, setHidden] = useState(() => ({
     install: localGet('caudal:install-hide') === '1',
     backup: Number(localGet('caudal:backup-snooze')) > Date.now(),
   }))
   const now = Date.now()
+  if (sync.phase === 'off' && sync.error === 'gone')
+    return (
+      <Banner tone="warn" onClose={() => setSyncInfo({ error: null })}>
+        {syncErrorText('gone')}
+      </Banner>
+    )
   if (!inst.standalone && !inst.installed && (inst.canPrompt || inst.ios) && !hidden.install)
     return (
       <Banner
@@ -332,7 +351,9 @@ function WebNudge() {
       </Banner>
     )
   // Remind once there is something worth keeping: no backup in a month, or none yet after a week of use.
-  const due = last === null ? now - s.createdAt > 7 * DAY : now - last > 30 * DAY
+  // Synced devices hold copies of each other, so once a quarter is enough.
+  const synced = sync.phase !== 'off'
+  const due = last === null ? now - s.createdAt > (synced ? 30 : 7) * DAY : now - last > (synced ? 90 : 30) * DAY
   if (!s.demo && data.txs.length >= 10 && due && !hidden.backup)
     return (
       <Banner
@@ -342,7 +363,10 @@ function WebNudge() {
           localSet('caudal:backup-snooze', String(now + 14 * DAY))
         }}
       >
-        <strong className="font-semibold">Guarda una copia.</strong> Tus datos viven solo en este dispositivo: si lo pierdes o cambias de teléfono, el respaldo es lo que te queda.{' '}
+        <strong className="font-semibold">Guarda una copia.</strong>{' '}
+        {synced
+          ? 'La sincronización también copia lo que borras: un respaldo te protege de un error.'
+          : 'Tus datos viven solo en este dispositivo: si lo pierdes o cambias de teléfono, el respaldo es lo que te queda.'}{' '}
         <button type="button" className="link font-semibold" onClick={() => void downloadBackup()}>
           Descargar respaldo
         </button>
@@ -448,8 +472,7 @@ function Screen({ route }: { route: Route }) {
     case 'deudas':
       return <Deudas />
     case 'asistente':
-      // The web app has no assistant: it needs Claude.
-      return WEB ? <Inicio /> : <Asistente />
+      return <Asistente />
     case 'ajustes':
       return <Ajustes />
     default:
@@ -532,6 +555,7 @@ export function App() {
       </div>
       <TabBar route={route} />
       <Sheets />
+      {WEB ? <DictationSetup /> : null}
       <DesktopBridge />
       <Toaster />
     </>

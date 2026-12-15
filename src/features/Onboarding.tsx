@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowLeft, Bell, Camera, Lock, Wallet } from 'lucide-react'
 import type { Account, AccountType, BudgetMethod, Freq, Recurring } from '../data/types'
 import { store } from '../data/store'
@@ -14,6 +14,9 @@ import { Tile } from '../ui/bits'
 import { toast } from '../ui/toast'
 import { WEB } from '../app/target'
 import { markBackup, readBackup } from './files'
+import { checkAvailable, useSync } from './sync'
+import { SyncJoinForm } from './SyncJoin'
+import { Sheet } from '../ui/Sheet'
 
 const ACC_CHOICES: AccountType[] = ['checking', 'cash', 'credit', 'savings', 'wallet']
 
@@ -28,7 +31,7 @@ function nextPayday(today: ISODate): ISODate {
 
 const FEATURES = [
   { icon: Wallet, title: 'Cuánto puedes gastar hoy', body: 'Un número claro que ya descuenta tus pagos fijos y tu ahorro.' },
-  { icon: Camera, title: 'Captura en segundos', body: WEB ? 'Escribe «350 colmado» o díctalo, y Caudal pone la categoría.' : 'Escribe «350 colmado», dicta o tómale foto a la factura.' },
+  { icon: Camera, title: 'Captura en segundos', body: 'Escribe «350 colmado», dicta o tómale foto a la factura.' },
   { icon: Bell, title: 'Sin sorpresas', body: 'Suscripciones, alzas de precio y pagos que vienen, con aviso.' },
   { icon: Lock, title: 'Tus datos son tuyos', body: WEB ? 'Se quedan en tu dispositivo, con modo privado y bloqueo con PIN.' : 'Privados para ti, con modo privado y bloqueo con PIN.' },
 ]
@@ -49,8 +52,15 @@ export function Onboarding() {
   const [freq, setFreq] = useState<Freq>('semimonthly')
   const [payDate, setPayDate] = useState<ISODate>(() => nextPayday(today))
   const [busy, setBusy] = useState(false)
+  const [joining, setJoining] = useState(false)
   const file = useRef<HTMLInputElement>(null)
+  const sync = useSync()
   const total = 4
+
+  // A device that already uses Caudal can hand over its data with the sync code.
+  useEffect(() => {
+    if (WEB) void checkAvailable()
+  }, [])
 
   // Coming from another copy of Caudal (in Claude, or another phone): start from its backup.
   const restore = async (f: File | undefined) => {
@@ -150,8 +160,16 @@ export function Onboarding() {
             {WEB ? (
               <p className="mt-1 text-[13px] text-mute">
                 ¿Ya usabas Caudal?{' '}
+                {sync.available === 'yes' ? (
+                  <>
+                    <button type="button" className="link inline-flex min-h-[44px] items-center font-semibold" onClick={() => setJoining(true)}>
+                      Sincronizar con mi otro dispositivo
+                    </button>{' '}
+                    o{' '}
+                  </>
+                ) : null}
                 <button type="button" className="link inline-flex min-h-[44px] items-center font-semibold" onClick={() => file.current?.click()}>
-                  Restaurar un respaldo
+                  {sync.available === 'yes' ? 'restaurar un respaldo' : 'Restaurar un respaldo'}
                 </button>
                 <input
                   ref={file}
@@ -180,6 +198,11 @@ export function Onboarding() {
             ))}
           </ul>
         </div>
+        {joining ? (
+          <Sheet open onClose={() => setJoining(false)} title="Sincronizar con mi otro dispositivo" subtitle="Trae aquí los datos de tu otro teléfono o computadora.">
+            <SyncJoinForm askKeep={false} onJoined={() => setJoining(false)} />
+          </Sheet>
+        ) : null}
       </main>
     )
   }

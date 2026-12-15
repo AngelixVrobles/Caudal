@@ -86,7 +86,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const actions: Item[] = [
     { id: 'a-new', group: 'Acciones', label: 'Agregar movimiento', hint: 'N', icon: ic(Plus), run: () => openSheet({ kind: 'capture' }), keywords: 'nuevo gasto ingreso capturar' },
     // Reading a photo or a bank text takes the AI.
-    ...(ai.state !== 'off'
+    ...(ai.offer
       ? [
           { id: 'a-photo', group: 'Acciones', label: 'Escanear factura', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura ticket' },
           { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => openSheet({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },

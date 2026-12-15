@@ -3,7 +3,6 @@ import type { Account, AppData, Category, Goal, Recurring, Settings, Tx } from '
 import { useData, useSettings } from '../data/store'
 import { todayISO, type ISODate } from '../lib/dates'
 import * as F from '../engine/finance'
-import { WEB } from './target'
 import { buildInsights, health, type Health, type Insight } from '../engine/insights'
 import { detectRecurring, dueToConfirm, upcoming, type Detected, type Upcoming } from '../engine/recurring'
 
@@ -14,7 +13,7 @@ export type Route = (typeof ROUTES)[number]
 
 const readRoute = (): Route => {
   const h = location.hash.replace(/^#/, '') as Route
-  return (ROUTES as readonly string[]).includes(h) && !(WEB && h === 'asistente') ? h : 'inicio'
+  return (ROUTES as readonly string[]).includes(h) ? h : 'inicio'
 }
 let route: Route = readRoute()
 const routeSubs = new Set<() => void>()
@@ -42,6 +41,23 @@ export function go(r: Route) {
   route = r
   for (const f of routeSubs) f()
   window.scrollTo({ top: 0 })
+}
+
+/** Opens a screen at one of its sections (an element id), once the screen has drawn it. */
+export function goTo(r: Route, section: string) {
+  go(r)
+  let tries = 0
+  const find = () => {
+    const el = document.getElementById(section)
+    if (!el) {
+      if (++tries < 60) requestAnimationFrame(find)
+      return
+    }
+    el.scrollIntoView({ block: 'start' })
+    // A field gets the focus only with a mouse: on a phone it would pop the keyboard up over the section.
+    if (matchMedia('(pointer: fine)').matches) el.querySelector<HTMLElement>('input:not([type=hidden]), button')?.focus({ preventScroll: true })
+  }
+  requestAnimationFrame(find)
 }
 
 // --- A tiny global store for sheets and cross-screen filters ------------------------

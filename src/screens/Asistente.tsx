@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  KeyRound,
   ArrowUp, CalendarClock, ChartPie, Check, CircleCheck, CircleX, Mic, PiggyBank, Plane, RotateCcw, Search, Settings2, Sparkles, Square,
   TriangleAlert, Wallet, Wrench, X, Pencil,
 } from 'lucide-react'
 import { useData } from '../data/store'
 import { store } from '../data/store'
-import { go, openSheet, useDerived } from '../app/state'
+import { go, goTo, openSheet, useDerived } from '../app/state'
 import { useAI } from '../features/ai'
 import { useDictation } from '../features/voice'
 import { clearChat, restoreChat, retry, send, stopChat, updateCard, useChat, type BudgetCard, type Card, type Msg, type SimCard, type TxCard } from '../features/assistant'
@@ -462,6 +463,16 @@ export function Asistente() {
             <Empty icon="Sparkles" title="Apagaste la IA" body="Mientras esté apagada, Caudal no le envía nada a Claude. Puedes encenderla en Ajustes cuando quieras.">
               <button type="button" className="btn btn-primary" onClick={() => go('ajustes')}>
                 <Settings2 size={18} aria-hidden="true" /> Ir a Ajustes
+              </button>
+            </Empty>
+          ) : ai.needsKey ? (
+            <Empty
+              icon="Sparkles"
+              title="Conecta Claude para usar el Asistente"
+              body="El Asistente usa tu propia clave de Anthropic. La conectas una vez en Ajustes, en cada dispositivo, y pagas solo lo que uses: unos centavos de dólar por pregunta."
+            >
+              <button type="button" className="btn btn-primary" onClick={() => goTo('ajustes', 's-ia')}>
+                <KeyRound size={18} aria-hidden="true" /> Conectar mi clave
               </button>
             </Empty>
           ) : (

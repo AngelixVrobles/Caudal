@@ -16,6 +16,7 @@ import { defaultCategories } from './defaults'
 // ---------------------------------------------------------------------------
 
 type Json = Record<string, unknown>
+export type DocJson = Json
 const isPlain = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** Apply a patch: nested objects merge, null deletes, everything else replaces. */
@@ -170,6 +171,8 @@ class Store {
   private persistFailed = false
   private started = false
   onWriteError: WriteErrorHandler | null = null
+  /** The web app's device sync: hears every local change, as the patch that made it. */
+  onLocalPatch: ((docId: string, patch: Json) => void) | null = null
 
   data: AppData = EMPTY
   status: SyncStatus = { mode: 'starting', ready: false, confirmed: false, slow: false, error: null, pending: 0, readOnly: false }
@@ -380,6 +383,7 @@ class Store {
     }
     if (this.status.mode === 'local' || this.status.mode === 'starting') {
       this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
+      this.onLocalPatch?.(docId, p)
     } else {
       this.queue.set(docId, mergePatch(this.queue.get(docId) ?? {}, p))
     }
@@ -495,7 +499,10 @@ class Store {
     }
     for (const [docId, p] of patches) {
       if (this.status.mode === 'db') this.queue.set(docId, mergePatch(this.queue.get(docId) ?? {}, p))
-      else this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
+      else {
+        this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
+        this.onLocalPatch?.(docId, p)
+      }
     }
     this.recompute()
     this.emit()
@@ -523,10 +530,37 @@ class Store {
         }
       }
     } else {
-      for (const id of ids) this.server.delete(id)
+      for (const id of ids) {
+        // Sync hears the wipe as a removal of everything the document held.
+        this.onLocalPatch?.(id, withRemovals(this.server.get(id), {}) as Json)
+        this.server.delete(id)
+      }
       this.recompute()
       this.emit()
     }
+    this.schedulePersist()
+  }
+
+  // --- device sync (web app, local mode) ----------------------------------------------------------
+
+  /** This device's copy of one document. */
+  localDoc(docId: string): Json | undefined {
+    return this.status.mode === 'db' ? undefined : this.server.get(docId)
+  }
+
+  localDocIds(): string[] {
+    return this.status.mode === 'db' ? [] : [...this.server.keys()]
+  }
+
+  /** Documents from another device, already merged with this one's unsent changes; null or empty removes one. */
+  applyRemote(docs: Map<string, Json | null>) {
+    if (this.status.mode === 'db' || !docs.size) return
+    for (const [id, d] of docs) {
+      if (d && Object.keys(d).length) this.server.set(id, d)
+      else this.server.delete(id)
+    }
+    this.recompute()
+    this.emit()
     this.schedulePersist()
   }
 
