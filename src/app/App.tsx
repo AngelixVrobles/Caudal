@@ -413,7 +413,7 @@ function Banners() {
             onClick={() =>
               setAsk({
                 title: 'Empezar con tus datos',
-                body: 'Se borran las cuentas, movimientos y metas de ejemplo, y configuras Caudal con tus datos reales.',
+                body: 'Se borran las cuentas, movimientos, metas, el negocio y las deudas de ejemplo, y configuras Caudal con tus datos reales.',
                 label: 'Borrar ejemplo y empezar',
                 danger: true,
                 run: () => void store.wipe(),

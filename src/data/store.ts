@@ -4,6 +4,7 @@ import { isISODate, monthKey } from '../lib/dates'
 import type { Account, AppData, Budget, Business, Category, Goal, ListDoc, Receivable, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
 import { LIST_DOCS } from './types'
 import { defaultCategories } from './defaults'
+import { mergeOwed } from '../engine/owed'
 
 // ---------------------------------------------------------------------------
 // Storage layout (per viewer, private): data/users/<uid>/<doc>
@@ -635,11 +636,27 @@ function decodeReceivable(id: string, v: unknown): Receivable | null {
     id,
     kind: r.kind === 'loan' ? 'loan' : 'sale',
     concept: typeof r.concept === 'string' ? r.concept : '',
-    payments: Array.isArray(r.payments) ? r.payments.filter((p) => isPlain(p) && Number.isFinite(p.amount) && isISODate(p.date)) : [],
+    payments: Array.isArray(r.payments) ? r.payments.filter((p) => isPlain(p) && typeof p.id === 'string' && Number.isFinite(p.amount) && isISODate(p.date)) : [],
   }
   if (out.due !== undefined && !isISODate(out.due)) delete out.due
   if (out.closedAt !== undefined && !isISODate(out.closedAt)) delete out.closedAt
+  if (out.dropped !== undefined) {
+    const ids = Array.isArray(out.dropped) ? out.dropped.filter((x): x is string => typeof x === 'string') : []
+    if (ids.length) out.dropped = ids
+    else delete out.dropped
+  }
   return out
+}
+
+/**
+ * One item changed here and on another device before they synced: the value this device keeps.
+ * Its own, except a debt, whose payments from both sides are kept (see mergeOwed).
+ */
+export function mergeItem(docId: string, id: string, remote: unknown, local: unknown): unknown {
+  if (docId !== 'receivables' || !isPlain(remote) || !isPlain(local)) return local
+  const r = decodeReceivable(id, remote)
+  const l = decodeReceivable(id, local)
+  return r && l ? (JSON.parse(JSON.stringify(mergeOwed(r, l))) as unknown) : local
 }
 function decodeRecurring(id: string, v: unknown): Recurring | null {
   if (!isPlain(v)) return null

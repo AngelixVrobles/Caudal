@@ -288,11 +288,14 @@ export function OwedPaySheet({ owed, onClose }: { owed: Receivable; onClose: () 
     setTried(true)
     if (Object.keys(errors).length || !amount || !accountId) return focusError()
     const t = paymentTx(data, ctx.s, owed, amount, accountId, date)
-    const next: Receivable = { ...owed, payments: [...owed.payments, { id: uid(8), date, amount, accountId, txId: t.id }] }
+    const pay = { id: uid(8), date, amount, accountId, txId: t.id, at: Date.now() }
+    const next: Receivable = { ...owed, payments: [...owed.payments, pay] }
     const rest = left - amount
     if (rest <= 0) next.closedAt = date
     store.bulk({ txs: [t], lists: [{ kind: 'receivables', item: next }] })
-    toast(rest <= 0 ? `¡Listo! ${owed.person} ya te pagó todo` : `Pago anotado. Te falta cobrar ${money(rest)}`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], lists: [{ kind: 'receivables', item: owed }] }) } })
+    // Undone after it reached another device, the payment must not come back from there.
+    const undone: Receivable = { ...owed, dropped: [...(owed.dropped ?? []), pay.id] }
+    toast(rest <= 0 ? `¡Listo! ${owed.person} ya te pagó todo` : `Pago anotado. Te falta cobrar ${money(rest)}`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], lists: [{ kind: 'receivables', item: undone }] }) } })
     onClose()
   }
 

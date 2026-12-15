@@ -1012,7 +1012,7 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
               onClick={() =>
                 ask({
                   title: 'Borrar los datos de ejemplo',
-                  body: `Se borran las cuentas, movimientos y metas de ejemplo, y empiezas a configurar Caudal con tus datos reales.${alsoThere}`,
+                  body: `Se borran las cuentas, movimientos, metas, el negocio y las deudas de ejemplo, y empiezas a configurar Caudal con tus datos reales.${alsoThere}`,
                   label: 'Borrar y empezar',
                   danger: true,
                   run: () => void store.wipe().then(() => toast('Listo. Empecemos con tus datos.')),
@@ -1029,7 +1029,7 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
             onClick={() =>
               ask({
                 title: 'Borrar todos tus datos',
-                body: `Se borran para siempre tus cuentas, movimientos, presupuestos, metas y ajustes.${alsoThere} Descarga un respaldo antes si quieres conservar algo.`,
+                body: `Se borran para siempre tus cuentas, movimientos, presupuestos, metas, negocios, lo que te deben y tus ajustes.${alsoThere} Descarga un respaldo antes si quieres conservar algo.`,
                 label: 'Borrar todo',
                 danger: true,
                 typeWord: 'BORRAR',

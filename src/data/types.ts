@@ -61,6 +61,8 @@ export interface OwedPayment {
   accountId: string
   /** The movement it made in that account. */
   txId?: string
+  /** When it was written or last changed (ms), to choose between two devices' copies of it. */
+  at?: number
 }
 
 /**
@@ -85,6 +87,8 @@ export interface Receivable {
   accountId?: string
   txId?: string
   payments: OwedPayment[]
+  /** Payments deleted, by id, so a copy from another device that still has one does not bring it back. */
+  dropped?: string[]
   note?: string
   /** Settled, or written off: when, and what was left unpaid. */
   closedAt?: ISODate
