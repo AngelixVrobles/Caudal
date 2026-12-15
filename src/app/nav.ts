@@ -1,4 +1,4 @@
-import { ArrowLeftRight, ChartColumnBig, ChartPie, House, Landmark, Repeat, Settings, Sparkles, Target, TrendingDown, type LucideIcon } from 'lucide-react'
+import { ArrowLeftRight, ChartColumnBig, ChartPie, HandCoins, House, Landmark, Repeat, Settings, Sparkles, Store, Target, TrendingDown, type LucideIcon } from 'lucide-react'
 import type { Route } from './state'
 
 export interface RouteMeta {
@@ -16,9 +16,11 @@ const ALL: RouteMeta[] = [
   { id: 'presupuesto', label: 'Presupuesto', icon: ChartPie, key: 'p', hint: 'Límites y cómo vas este mes' },
   { id: 'metas', label: 'Metas', icon: Target, key: 'e', hint: 'Ahorro para lo que importa' },
   { id: 'recurrentes', label: 'Recurrentes', icon: Repeat, key: 'r', hint: 'Suscripciones, pagos fijos e ingresos' },
+  { id: 'negocios', label: 'Negocios', icon: Store, key: 'n', hint: 'Lo que entra, gastas y ganas en cada uno' },
   { id: 'cuentas', label: 'Cuentas', icon: Landmark, key: 'c', hint: 'Saldos y patrimonio' },
   { id: 'reportes', label: 'Reportes', icon: ChartColumnBig, key: 'o', hint: 'Flujo, categorías y tendencias' },
   { id: 'deudas', label: 'Deudas', icon: TrendingDown, key: 'd', hint: 'Plan para salir de deudas' },
+  { id: 'medeben', label: 'Me deben', icon: HandCoins, key: 'b', hint: 'Quién te debe, cuánto y desde cuándo' },
   { id: 'asistente', label: 'Asistente', icon: Sparkles, key: 'a', hint: 'Pregunta lo que sea sobre tu dinero' },
   { id: 'ajustes', label: 'Ajustes', icon: Settings, key: 's', hint: 'Moneda, método, privacidad y datos' },
 ]

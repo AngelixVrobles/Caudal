@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, Eye, EyeOff, FileSpreadsheet, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Sun, Target, Zap } from 'lucide-react'
+import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, Eye, EyeOff, FileSpreadsheet, HandCoins, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Store, Sun, Target, Zap } from 'lucide-react'
 import type { Tx } from '../data/types'
 import { store, useData, useSettings } from '../data/store'
 import { go, openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
@@ -98,6 +98,8 @@ export function Palette({ onClose }: { onClose: () => void }) {
     { id: 'a-goal', group: 'Acciones', label: 'Nueva meta de ahorro', icon: ic(Target), run: () => openSheet({ kind: 'goal' }), keywords: 'ahorrar objetivo' },
     { id: 'a-acc', group: 'Acciones', label: 'Nueva cuenta', icon: ic(Landmark), run: () => openSheet({ kind: 'account' }), keywords: 'banco tarjeta efectivo' },
     { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => openSheet({ kind: 'recurring' }), keywords: 'recurrente netflix alquiler renta' },
+    { id: 'a-biz', group: 'Acciones', label: 'Nuevo negocio', icon: ic(Store), run: () => openSheet({ kind: 'business' }), keywords: 'empresa emprendimiento venta colmado ganancia' },
+    { id: 'a-owed', group: 'Acciones', label: 'Anotar quién me debe', icon: ic(HandCoins), run: () => openSheet({ kind: 'owed' }), keywords: 'me deben prestamo prestar fiado cobrar cuenta por cobrar credito' },
     { id: 'a-priv', group: 'Acciones', label: privacy ? 'Mostrar montos' : 'Ocultar montos', hint: 'P', icon: privacy ? ic(Eye) : ic(EyeOff), run: () => (togglePrivacy(), onClose()), keywords: 'privacidad modo privado' },
     {
       id: 'a-theme',

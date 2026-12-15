@@ -338,6 +338,10 @@
   .input::placeholder {
     color: var(--c-faint);
   }
+  /* A field with suggestions is still a text field: no arrow that makes it look like a list. */
+  .input[list]::-webkit-calendar-picker-indicator {
+    display: none !important;
+  }
   .input:focus {
     outline: none;
     border-color: var(--c-focus);

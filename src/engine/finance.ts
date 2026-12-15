@@ -1,7 +1,8 @@
-import type { Account, AppData, Budget, Category, Goal, Group, Settings, Tx } from '../data/types'
+import type { Account, AppData, Budget, Business, Category, Goal, Group, Settings, Tx } from '../data/types'
 import { convert } from '../lib/money'
 import { addDays, diffDays, periodFor, shiftPeriod, toISO, type ISODate, type Period } from '../lib/dates'
 import { isDebtType } from '../data/defaults'
+import { owedAt, owedLinks, type OwedLink } from './owed'
 import { occurrences } from './recurring'
 
 export interface Ctx {
@@ -10,6 +11,9 @@ export interface Ctx {
   today: ISODate
   acc: Map<string, Account>
   cat: Map<string, Category>
+  biz: Map<string, Business>
+  /** Movements that belong to something someone owes you, by id. */
+  owed: Map<string, OwedLink>
   period: Period
 }
 
@@ -20,6 +24,8 @@ export function makeCtx(data: AppData, s: Settings, today: ISODate): Ctx {
     today,
     acc: new Map(data.accounts.map((a) => [a.id, a])),
     cat: new Map(data.categories.map((c) => [c.id, c])),
+    biz: new Map(data.businesses.map((b) => [b.id, b])),
+    owed: owedLinks(data.receivables),
     period: periodFor(today, s.startDay),
   }
 }
@@ -76,6 +82,8 @@ export interface Worth {
   reserves: number
   /** Balance of savings and investment accounts (not liquid, not debt), as Cuentas groups them. */
   saved: number
+  /** What people owe you: your money in other hands, counted in `assets`. */
+  owed: number
   credit: { used: number; limit: number }
   /** Card balances that come due from today on (cards with a payment day). */
   dues: CardDue[]
@@ -89,7 +97,7 @@ export function nextDueDate(today: ISODate, day: number): ISODate {
   return d >= today ? d : at(y, m)
 }
 
-export function worth(ctx: Ctx, bal: Map<string, number>): Worth {
+export function worth(ctx: Ctx, bal: Map<string, number>, at: ISODate = ctx.today): Worth {
   let assets = 0
   let debts = 0
   let liquid = 0
@@ -112,7 +120,9 @@ export function worth(ctx: Ctx, bal: Map<string, number>): Worth {
       limit += a.creditLimit ? toBase(ctx, a.creditLimit, a.currency) : 0
     }
   }
-  return { assets, debts, net: assets - debts, liquid, reserves, saved, credit: { used, limit }, dues }
+  const owed = owedAt(ctx.data.receivables, at)
+  assets += owed
+  return { assets, debts, net: assets - debts, liquid, reserves, saved, owed, credit: { used, limit }, dues }
 }
 
 export function netWorthSeries(ctx: Ctx, months = 12): { date: ISODate; value: number }[] {
@@ -126,31 +136,65 @@ export function netWorthSeries(ctx: Ctx, months = 12): { date: ISODate; value: n
   const first = ctx.data.accounts.reduce<ISODate | null>((m, a) => (!m || a.openingDate < m ? a.openingDate : m), null)
   for (const end of ends) {
     if (first && end < first) continue
-    out.push({ date: end, value: worth(ctx, balances(ctx, end)).net })
+    out.push({ date: end, value: worth(ctx, balances(ctx, end), end).net })
   }
   return out
 }
 
 // --- Period summaries --------------------------------------------------------
 
+export interface BizTotals {
+  income: number
+  expense: number
+  /** Money per category of the business, income and expense categories alike. */
+  byCat: Map<string, number>
+}
+
 export interface Summary {
+  /** Everything that came in and went out, businesses included (cash flow). */
   income: number
   expense: number
   net: number
   byCat: Map<string, number>
   incomeByCat: Map<string, number>
+  /** Personal spending only: what a business spends is in `biz`. */
   byGroup: Record<Group, number>
   byPayee: Map<string, number>
   fixed: number
   flexible: number
   nonmonthly: number
   count: number
+  /** Each business's money in and out, by business id. */
+  biz: Map<string, BizTotals>
+  bizIncome: number
+  bizExpense: number
 }
 
 const UNCAT = 'otros'
 
 export function catOf(ctx: Ctx, id: string | undefined): Category | undefined {
   return id ? ctx.cat.get(id) : undefined
+}
+
+/** The business a category belongs to, if any: its money counts there, not as personal spending. */
+export function bizOf(ctx: Ctx, categoryId: string | undefined): string | undefined {
+  const id = categoryId ? ctx.cat.get(categoryId)?.businessId : undefined
+  return id && ctx.biz.has(id) ? id : undefined
+}
+
+export const isBizCat = (ctx: Ctx, c: Category) => !!c.businessId && ctx.biz.has(c.businessId)
+
+/** An expense by category: its splits, or the whole amount, in base currency. */
+export function expenseParts(ctx: Ctx, t: Tx, v = txBase(ctx, t)): { c: string; v: number }[] {
+  return t.splits?.length ? t.splits.map((p) => ({ c: p.categoryId, v: toBase(ctx, p.amount, accCurrency(ctx, t.accountId)) })) : [{ c: t.categoryId ?? UNCAT, v }]
+}
+
+/** The part of an expense that a business paid for. */
+function bizShare(ctx: Ctx, t: Tx, v: number): number {
+  if (!ctx.biz.size) return 0
+  let out = 0
+  for (const p of expenseParts(ctx, t, v)) if (bizOf(ctx, p.c)) out += p.v
+  return Math.min(v, out)
 }
 
 /** Is this expense part of the fixed commitments (bills) rather than day-to-day spending? */
@@ -173,6 +217,15 @@ export function summarize(ctx: Ctx, start: ISODate, end: ISODate, accountIds?: S
     flexible: 0,
     nonmonthly: 0,
     count: 0,
+    biz: new Map(),
+    bizIncome: 0,
+    bizExpense: 0,
+  }
+  const addBiz = (id: string, cat: string, v: number, kind: 'income' | 'expense') => {
+    let b = s.biz.get(id)
+    if (!b) s.biz.set(id, (b = { income: 0, expense: 0, byCat: new Map() }))
+    b[kind] += v
+    b.byCat.set(cat, (b.byCat.get(cat) ?? 0) + v)
   }
   for (const t of ctx.data.txs) {
     if (t.date < start) break
@@ -185,13 +238,23 @@ export function summarize(ctx: Ctx, start: ISODate, end: ISODate, accountIds?: S
       s.income += v
       const k = t.categoryId ?? 'otros_ingresos'
       s.incomeByCat.set(k, (s.incomeByCat.get(k) ?? 0) + v)
+      const b = bizOf(ctx, t.categoryId)
+      if (b) {
+        s.bizIncome += v
+        addBiz(b, k, v, 'income')
+      }
       continue
     }
     s.expense += v
     s.byPayee.set(t.payee || 'Sin nombre', (s.byPayee.get(t.payee || 'Sin nombre') ?? 0) + v)
-    const parts = t.splits?.length ? t.splits.map((p) => ({ c: p.categoryId, v: toBase(ctx, p.amount, accCurrency(ctx, t.accountId)) })) : [{ c: t.categoryId ?? UNCAT, v }]
-    for (const p of parts) {
+    for (const p of expenseParts(ctx, t, v)) {
       s.byCat.set(p.c, (s.byCat.get(p.c) ?? 0) + p.v)
+      const b = bizOf(ctx, p.c)
+      if (b) {
+        s.bizExpense += p.v
+        addBiz(b, p.c, p.v, 'expense')
+        continue
+      }
       const c = catOf(ctx, p.c)
       const g = c?.group && c.group !== 'income' ? c.group : 'wants'
       s.byGroup[g] += p.v
@@ -217,26 +280,47 @@ export interface FlowPoint {
   period: Period
   income: number
   expense: number
+  /** What the businesses spent, inside `expense`. */
+  bizExpense: number
+  /** Each business's money in and out in this period. */
+  biz: Map<string, BizTotals>
 }
 
-export function cashflow(ctx: Ctx, periods = 6): FlowPoint[] {
+/** Money in and out for the n periods ending with `last` (oldest first). */
+export function cashflow(ctx: Ctx, periods = 6, last: Period = ctx.period): FlowPoint[] {
   const out: FlowPoint[] = []
-  let p = ctx.period
+  let p = last
   for (let i = 0; i < periods; i++) {
     const s = summarize(ctx, p.start, p.end)
-    out.unshift({ period: p, income: s.income, expense: s.expense })
+    out.unshift({ period: p, income: s.income, expense: s.expense, bizExpense: s.bizExpense, biz: s.biz })
     p = shiftPeriod(p, -1, ctx.s.startDay)
   }
   return out
 }
 
+export interface Averages {
+  byCat: Map<string, number>
+  /** All money in and out, businesses included. */
+  expense: number
+  income: number
+  needs: number
+  months: number
+  /** What the businesses spent, inside `expense`. */
+  bizExpense: number
+  /** Personal spending: `expense` without the businesses' costs. */
+  ownExpense: number
+  /** What the person really earns: `income` less the businesses' costs. */
+  earned: number
+}
+
 /** Average monthly spending per category over the last n complete periods. */
-export function averages(ctx: Ctx, n = 3): { byCat: Map<string, number>; expense: number; income: number; needs: number; months: number } {
+export function averages(ctx: Ctx, n = 3): Averages {
   let p = shiftPeriod(ctx.period, -1, ctx.s.startDay)
   const byCat = new Map<string, number>()
   let expense = 0
   let income = 0
   let needs = 0
+  let bizExpense = 0
   let months = 0
   const first = ctx.data.txs.length ? ctx.data.txs[ctx.data.txs.length - 1].date : ctx.today
   for (let i = 0; i < n; i++) {
@@ -246,6 +330,7 @@ export function averages(ctx: Ctx, n = 3): { byCat: Map<string, number>; expense
     expense += s.expense
     income += s.income
     needs += s.byGroup.needs
+    bizExpense += s.bizExpense
     for (const [k, v] of s.byCat) byCat.set(k, (byCat.get(k) ?? 0) + v)
     p = shiftPeriod(p, -1, ctx.s.startDay)
   }
@@ -254,8 +339,9 @@ export function averages(ctx: Ctx, n = 3): { byCat: Map<string, number>; expense
     expense = Math.round(expense / months)
     income = Math.round(income / months)
     needs = Math.round(needs / months)
+    bizExpense = Math.round(bizExpense / months)
   }
-  return { byCat, expense, income, needs, months }
+  return { byCat, expense, income, needs, months, bizExpense, ownExpense: expense - bizExpense, earned: income - bizExpense }
 }
 
 // --- Budgets -------------------------------------------------------------------
@@ -286,7 +372,7 @@ export function budgetLines(ctx: Ctx, p: Period, sum = summarize(ctx, p.start, p
   const out: BudgetLine[] = []
   const elapsed = elapsedShare(p, ctx.today)
   for (const c of ctx.data.categories) {
-    if (c.kind !== 'expense' || c.archived) continue
+    if (c.kind !== 'expense' || c.archived || isBizCat(ctx, c)) continue
     const b = ctx.data.budgets[c.id]
     const budget = budgetAmount(b, p.key)
     const spent = sum.byCat.get(c.id) ?? 0
@@ -327,6 +413,8 @@ export interface PeriodPlan {
   received: number
   upcomingIncome: number
   plannedIncome: number
+  /** What the businesses spent this period: it comes out of the income, never out of the personal budget. */
+  bizCosts: number
   billsPaid: number
   billsUpcoming: number
   /** Unpaid bills due before the next income (or the period's end): what today's cash must cover. */
@@ -351,6 +439,7 @@ export const goalSaved = (g: Goal) => g.contributions.reduce((s, c) => s + c.amo
 export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
   const { today } = ctx
   let received = 0
+  let bizCosts = 0
   let billsPaid = 0
   let flexSpent = 0
   let flexSpentToday = 0
@@ -360,10 +449,14 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
     const v = txBase(ctx, t)
     if (t.type === 'income') received += v
     else if (t.type === 'expense') {
-      if (isBill(ctx, t)) billsPaid += v
+      const biz = bizShare(ctx, t, v)
+      bizCosts += biz
+      const own = v - biz
+      if (own <= 0) continue
+      if (isBill(ctx, t)) billsPaid += own
       else {
-        flexSpent += v
-        if (t.date === today) flexSpentToday += v
+        flexSpent += own
+        if (t.date === today) flexSpentToday += own
       }
     }
   }
@@ -410,6 +503,7 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
     received,
     upcomingIncome,
     plannedIncome: received + upcomingIncome,
+    bizCosts,
     billsPaid,
     billsUpcoming,
     billsBeforeIncome,
@@ -448,7 +542,7 @@ export function flexBudgetFor(ctx: Ctx, plan: PeriodPlan, p: Period = ctx.period
   let sum = 0
   let any = false
   for (const c of ctx.data.categories) {
-    if (c.kind !== 'expense' || c.flex === 'fixed' || c.group === 'savings') continue
+    if (c.kind !== 'expense' || c.flex === 'fixed' || c.group === 'savings' || isBizCat(ctx, c)) continue
     const b = ctx.data.budgets[c.id]
     if (b) {
       any = true
@@ -457,8 +551,9 @@ export function flexBudgetFor(ctx: Ctx, plan: PeriodPlan, p: Period = ctx.period
   }
   if (any && ctx.s.method !== '503020') return { value: sum, source: 'budgets' }
   if (plan.plannedIncome > 0) {
-    let v = plan.plannedIncome - plan.billsPaid - plan.billsUpcoming - Math.max(plan.savingsPlan, plan.savingsDone)
-    if (ctx.s.method === '503020') v = Math.min(v, Math.round((plan.plannedIncome * ctx.s.split.wants) / 100 + (plan.plannedIncome * ctx.s.split.needs) / 100 - plan.billsPaid - plan.billsUpcoming))
+    const income = plan.plannedIncome - plan.bizCosts
+    let v = income - plan.billsPaid - plan.billsUpcoming - Math.max(plan.savingsPlan, plan.savingsDone)
+    if (ctx.s.method === '503020') v = Math.min(v, Math.round((income * ctx.s.split.wants) / 100 + (income * ctx.s.split.needs) / 100 - plan.billsPaid - plan.billsUpcoming))
     return { value: Math.max(0, v), source: 'income' }
   }
   return { value: 0, source: 'none' }
@@ -533,7 +628,10 @@ export interface Forecast {
   start: number
   end: number
   firstBelow: ISODate | null
+  /** Day-to-day personal spending per day, from the last weeks. */
   avgDaily: number
+  /** What the businesses leave (or take) per day, outside their recurring items. */
+  bizDaily: number
   events: { date: ISODate; name: string; amount: number }[]
 }
 
@@ -542,11 +640,22 @@ export function forecast(ctx: Ctx, w: Worth, days = 30): Forecast {
   const firstTx = ctx.data.txs.length ? ctx.data.txs[ctx.data.txs.length - 1].date : ctx.today
   const span = Math.max(14, Math.min(90, diffDays(ctx.today, firstTx > since ? firstTx : since)))
   let flex = 0
+  let biz = 0
   for (const t of ctx.data.txs) {
     if (t.date < since) break
-    if (t.type === 'expense' && !isBill(ctx, t) && t.date < ctx.today) flex += txBase(ctx, t)
+    if (t.date >= ctx.today) continue
+    if (t.type === 'income') {
+      // A business's recurring income is already among the events below.
+      if (!t.recurringId && bizOf(ctx, t.categoryId)) biz += txBase(ctx, t)
+    } else if (t.type === 'expense') {
+      const v = txBase(ctx, t)
+      const share = bizShare(ctx, t, v)
+      if (share && !t.recurringId) biz -= share
+      if (v - share > 0 && !isBill(ctx, t)) flex += v - share
+    }
   }
   const avgDaily = Math.round(flex / span)
+  const bizDaily = Math.round(biz / span)
   const end = addDays(ctx.today, days)
   const byDay = new Map<ISODate, number>()
   const events: Forecast['events'] = []
@@ -574,10 +683,10 @@ export function forecast(ctx: Ctx, w: Worth, days = 30): Forecast {
   let firstBelow: ISODate | null = v < 0 ? ctx.today : null
   for (let i = 1; i <= days; i++) {
     const d = addDays(ctx.today, i)
-    v += (byDay.get(d) ?? 0) - avgDaily
+    v += (byDay.get(d) ?? 0) - avgDaily + bizDaily
     points.push({ date: d, value: v })
     if (v < min.value) min = { date: d, value: v }
     if (firstBelow === null && v < 0) firstBelow = d
   }
-  return { points, min, start: w.liquid, end: v, firstBelow, avgDaily, events: events.sort((a, b) => (a.date < b.date ? -1 : 1)) }
+  return { points, min, start: w.liquid, end: v, firstBelow, avgDaily, bizDaily, events: events.sort((a, b) => (a.date < b.date ? -1 : 1)) }
 }

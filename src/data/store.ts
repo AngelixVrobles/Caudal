@@ -1,14 +1,14 @@
 import { useSyncExternalStore } from 'react'
 import { use, errCode, type DB, type UserCap } from '../app/platform'
-import { monthKey } from '../lib/dates'
-import type { Account, AppData, Budget, Category, Goal, ListDoc, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
+import { isISODate, monthKey } from '../lib/dates'
+import type { Account, AppData, Budget, Business, Category, Goal, ListDoc, Receivable, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
 import { LIST_DOCS } from './types'
 import { defaultCategories } from './defaults'
 
 // ---------------------------------------------------------------------------
 // Storage layout (per viewer, private): data/users/<uid>/<doc>
 //   settings            the Settings object (top-level keys, update-merged)
-//   accounts | categories | budgets | goals | recurring | rules
+//   accounts | categories | budgets | goals | recurring | rules | businesses | receivables
 //                       { items: { <id>: item | null } }  (null = deleted)
 //   tx-YYYY-MM          { items: { <id>: [compact tx array] | null } }
 // Writes are partial patches sent with update() (merge), one at a time per
@@ -131,7 +131,7 @@ export interface SyncStatus {
   readOnly: boolean
 }
 
-const EMPTY: AppData = { settings: null, accounts: [], categories: [], budgets: {}, goals: [], recurring: [], rules: [], txs: [] }
+const EMPTY: AppData = { settings: null, accounts: [], categories: [], budgets: {}, goals: [], recurring: [], rules: [], businesses: [], receivables: [], txs: [] }
 const LS_PREFIX = 'caudal:v1:'
 
 function lsGet(key: string): string | null {
@@ -360,6 +360,8 @@ class Store {
       goals: list<Goal>('goals', decodeGoal).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
       recurring: list<Recurring>('recurring', decodeRecurring).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)),
       rules: list<Rule>('rules', decodeObj<Rule>),
+      businesses: list<Business>('businesses', decodeObj<Business>).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
+      receivables: list<Receivable>('receivables', decodeReceivable).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt)),
       txs,
     }
     const pending = this.queue.size + this.sending.size
@@ -604,7 +606,11 @@ type ItemOf<K extends ListDoc> = K extends 'accounts'
         ? Goal
         : K extends 'recurring'
           ? Recurring
-          : Rule
+          : K extends 'businesses'
+            ? Business
+            : K extends 'receivables'
+              ? Receivable
+              : Rule
 
 function decodeObj<T>(id: string, v: unknown): T | null {
   if (!isPlain(v)) return null
@@ -619,6 +625,21 @@ function decodeGoal(id: string, v: unknown): Goal | null {
   if (!isPlain(v)) return null
   const g = stripNulls(v) as unknown as Goal
   return { ...g, id, contributions: Array.isArray(g.contributions) ? g.contributions.filter(isPlain) : [] }
+}
+function decodeReceivable(id: string, v: unknown): Receivable | null {
+  if (!isPlain(v)) return null
+  const r = stripNulls(v) as unknown as Receivable
+  if (typeof r.person !== 'string' || !Number.isFinite(r.amount) || !isISODate(r.date)) return null
+  const out: Receivable = {
+    ...r,
+    id,
+    kind: r.kind === 'loan' ? 'loan' : 'sale',
+    concept: typeof r.concept === 'string' ? r.concept : '',
+    payments: Array.isArray(r.payments) ? r.payments.filter((p) => isPlain(p) && Number.isFinite(p.amount) && isISODate(p.date)) : [],
+  }
+  if (out.due !== undefined && !isISODate(out.due)) delete out.due
+  if (out.closedAt !== undefined && !isISODate(out.closedAt)) delete out.closedAt
+  return out
 }
 function decodeRecurring(id: string, v: unknown): Recurring | null {
   if (!isPlain(v)) return null

@@ -1,6 +1,7 @@
 import type { Ctx, Summary, BudgetLine, Forecast, Worth, SafeToSpend } from './finance'
-import { averages, goalMonthly, goalSaved } from './finance'
+import { averages, bizOf, goalMonthly, goalSaved } from './finance'
 import { detectRecurring, priceChanges, upcoming, type Detected } from './recurring'
+import { debtors, dueOf, leftOf } from './owed'
 import { addDays, diffDays, type ISODate } from '../lib/dates'
 import { merchantKey } from '../lib/text'
 
@@ -72,6 +73,8 @@ export function buildInsights(
     const elapsed = Math.max(0.2, (diffDays(today, ctx.period.start) + 1) / (diffDays(ctx.period.end, ctx.period.start) + 1))
     let best: { id: string; ratio: number; spent: number; avg: number } | null = null
     for (const [id, spent] of cur.byCat) {
+      // A business's costs follow its own cycle (a new batch, a harvest): not a spending habit.
+      if (bizOf(ctx, id)) continue
       const a = avg.byCat.get(id) ?? 0
       if (a < 20_000 || spent < a * 0.5) continue
       const ratio = spent / (a * Math.min(1, elapsed + 0.15))
@@ -210,8 +213,9 @@ export function buildInsights(
     }
   }
 
-  if (cur.income > 0 && sts.daysLeft <= 7) {
-    const rate = cur.net / cur.income
+  const earned = cur.income - cur.bizExpense
+  if (earned > 0 && sts.daysLeft <= 7) {
+    const rate = cur.net / earned
     if (rate >= 0.2)
       out.push({
         id: `save:${pkey}`,
@@ -222,6 +226,36 @@ export function buildInsights(
         action: { label: 'Ir a metas', to: 'metas' },
         weight: 35,
       })
+  }
+
+  // Someone said they would pay you by now, or today.
+  const owing = debtors(ctx.data.receivables, today)
+  const late = owing.filter((d) => d.overdue > 0)
+  const dueToday = owing.filter((d) => d.items.some((r) => dueOf(r, today).state === 'today'))
+  if (late.length) {
+    const ids = late.flatMap((d) => d.items.filter((r) => dueOf(r, today).state === 'overdue').map((r) => r.id)).sort()
+    out.push({
+      id: `owed-late:${ids.join(',')}`,
+      tone: 'warn',
+      icon: 'HandCoins',
+      title: late.length === 1 ? `${late[0].person} ya debía pagarte` : `${late.length} personas ya debían pagarte`,
+      body: 'Suman {a} que ya pasaron la fecha. Un recordatorio a tiempo ayuda.',
+      money: { a: late.reduce((s, d) => s + d.overdue, 0) },
+      action: { label: 'Ver quién te debe', to: 'medeben' },
+      weight: 75,
+    })
+  } else if (dueToday.length) {
+    const items = dueToday.flatMap((d) => d.items.filter((r) => dueOf(r, today).state === 'today'))
+    out.push({
+      id: `owed-today:${items.map((r) => r.id).sort().join(',')}`,
+      tone: 'info',
+      icon: 'HandCoins',
+      title: dueToday.length === 1 ? `Hoy ${dueToday[0].person} quedó en pagarte` : `Hoy ${dueToday.length} personas quedaron en pagarte`,
+      body: 'Son {a}. Cuando te pague, anótalo en Me deben.',
+      money: { a: items.reduce((s, r) => s + leftOf(r), 0) },
+      action: { label: 'Ver quién te debe', to: 'medeben' },
+      weight: 66,
+    })
   }
 
   const dismissed = ctx.s.dismissed ?? {}
@@ -252,22 +286,23 @@ const clamp = (x: number) => Math.max(0, Math.min(1, x))
 export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): Health {
   const avg = averages(ctx, 3)
   const parts: HealthPart[] = []
-  const rate = avg.income > 0 ? (avg.income - avg.expense) / avg.income : 0
+  // A business's sales are not what the person earns: its costs come off first.
+  const rate = avg.earned > 0 ? (avg.income - avg.expense) / avg.earned : 0
   parts.push({
     key: 'savings',
     label: 'Tasa de ahorro',
-    score: avg.income > 0 ? clamp(rate / 0.2) : 0,
+    score: avg.earned > 0 ? clamp(rate / 0.2) : 0,
     weight: 25,
-    detail: avg.income > 0 ? `${Math.round(rate * 100)}% de tu ingreso (promedio de ${avg.months} ${avg.months === 1 ? 'mes' : 'meses'})` : 'Aún no hay ingresos registrados',
+    detail: avg.earned > 0 ? `${Math.round(rate * 100)}% de tu ingreso (promedio de ${avg.months} ${avg.months === 1 ? 'mes' : 'meses'})` : 'Aún no hay ingresos registrados',
     tip: 'Apunta a ahorrar al menos 20% de lo que ganas.',
   })
-  const months = avg.needs > 0 ? w.reserves / avg.needs : avg.expense > 0 ? w.reserves / avg.expense : 0
+  const months = avg.needs > 0 ? w.reserves / avg.needs : avg.ownExpense > 0 ? w.reserves / avg.ownExpense : 0
   parts.push({
     key: 'emergency',
     label: 'Fondo de emergencia',
     score: clamp(months / 3),
     weight: 25,
-    detail: avg.expense > 0 ? `Cubres ${months.toFixed(1)} meses de gastos esenciales` : 'Falta historial de gastos',
+    detail: avg.ownExpense > 0 ? `Cubres ${months.toFixed(1)} meses de gastos esenciales` : 'Falta historial de gastos',
     tip: 'Junta de 3 a 6 meses de gastos esenciales en una cuenta aparte.',
   })
   const util = w.credit.limit > 0 ? w.credit.used / w.credit.limit : 0
@@ -299,7 +334,7 @@ export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): H
   })
   let minPay = 0
   for (const a of ctx.data.accounts) if (!a.archived && (a.type === 'credit' || a.type === 'loan') && a.minPayment) minPay += a.minPayment
-  const dti = avg.income > 0 ? minPay / avg.income : 0
+  const dti = avg.earned > 0 ? minPay / avg.earned : 0
   parts.push({
     key: 'debt',
     label: 'Carga de deuda',

@@ -10,6 +10,7 @@ import { norm, prettyPayee, uid } from '../lib/text'
 import { summarize, txBase, goalSaved, goalMonthly } from '../engine/finance'
 import { simulate, type PayMode, type SimResult } from '../engine/plan'
 import { defaultAccount, guessCategory } from '../engine/parse'
+import { debtors } from '../engine/owed'
 import { aiCaps, aiError, getSample } from './ai'
 
 // --- conversation state (memory only: closes with the tab) ---------------------------------
@@ -125,6 +126,17 @@ function context(): { text: string } {
     .slice(0, 6)
     .map(([id, v]) => `${d.ctx.cat.get(id)?.name ?? id} ${m(v)}`)
     .join('; ')
+  const biz = data.businesses
+    .filter((b) => !b.archived)
+    .map((b) => {
+      const t = d.cur.biz.get(b.id)
+      return `${b.name}: entró ${m(t?.income ?? 0)}, gastó ${m(t?.expense ?? 0)}, ganancia ${m((t?.income ?? 0) - (t?.expense ?? 0))}`
+    })
+    .join('; ')
+  const owed = debtors(data.receivables, today)
+    .slice(0, 8)
+    .map((x) => `${x.person} ${m(x.left)}${x.overdue ? ` (vencido: ${m(x.overdue)})` : x.next ? ` (quedó en pagar el ${x.next})` : ''}`)
+    .join('; ')
   const bills = d.soon
     .filter((u) => u.r.type === 'expense')
     .slice(0, 6)
@@ -136,11 +148,16 @@ function context(): { text: string } {
     `Disponible para gastar hoy: ${m(d.sts.today)} (≈ ${m(d.sts.perDay)} por día, ${d.sts.daysLeft} días restantes, ${m(d.sts.leftPeriod)} libres en el periodo).`,
     `Dinero en cuentas de uso diario: ${m(d.worth.liquid)}. Ahorro e inversión: ${m(d.worth.saved)}. Reservas de efectivo (débito, efectivo y ahorro): ${m(d.worth.reserves)}. Deudas: ${m(d.worth.debts)}. Patrimonio neto: ${m(d.worth.net)}.`,
     `Este periodo: ingresos ${m(d.cur.income)}, gastos ${m(d.cur.expense)}. Principales gastos: ${top || 'ninguno'}.`,
+    ...(biz ? [`Negocios este periodo (sus gastos salen de lo que venden, no del presupuesto personal): ${biz}.`] : []),
+    ...(owed ? [`Te deben (préstamos y ventas fiadas; cuenta en el patrimonio; lo que devuelven de un préstamo no es ingreso): ${owed}. Total: ${m(d.worth.owed)}.`] : []),
     `Próximos pagos (14 días): ${bills || 'ninguno'}.`,
     `Salud financiera: ${d.health.score}/100.`,
     `Categorías (id=nombre): ${data.categories
       .filter((c) => !c.archived)
-      .map((c) => `${c.id}=${c.name}`)
+      .map((c) => {
+        const b = c.businessId ? d.ctx.biz.get(c.businessId) : undefined
+        return `${c.id}=${c.name}${b ? ` (negocio ${b.name})` : ''}`
+      })
       .join(', ')}.`,
     `Cuentas (id=nombre): ${data.accounts
       .filter((a) => !a.archived)
@@ -212,7 +229,7 @@ function makeTools(botId: string): SampleTool[] {
     },
     {
       name: 'resumen_periodo',
-      description: 'Ingresos, gastos y gasto por categoría entre dos fechas (por defecto, el periodo actual).',
+      description: 'Ingresos por fuente, gastos por categoría y ganancia de cada negocio entre dos fechas (por defecto, el periodo actual).',
       inputSchema: { type: 'object', properties: { desde: { type: 'string' }, hasta: { type: 'string' } } },
       execute: (i) => {
         noteTool('Revisó un resumen')
@@ -227,7 +244,9 @@ function makeTools(botId: string): SampleTool[] {
           ingresos: units(sum.income),
           gastos: units(sum.expense),
           neto: units(sum.net),
-          por_grupo: { necesidades: units(sum.byGroup.needs), deseos: units(sum.byGroup.wants), ahorro: units(sum.byGroup.savings) },
+          por_grupo: { necesidades: units(sum.byGroup.needs), deseos: units(sum.byGroup.wants), ahorro: units(sum.byGroup.savings), negocios: units(sum.bizExpense) },
+          negocios: [...sum.biz.entries()].map(([id, b]) => ({ negocio: d.ctx.biz.get(id)?.name ?? id, entro: units(b.income), gasto: units(b.expense), ganancia: units(b.income - b.expense) })),
+          por_fuente_de_ingreso: [...sum.incomeByCat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([id, v]) => ({ fuente: d.ctx.cat.get(id)?.name ?? id, monto: units(v) })),
           por_categoria: [...sum.byCat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([id, v]) => ({ categoria: d.ctx.cat.get(id)?.name ?? id, monto: units(v) })),
           principales_comercios: [...sum.byPayee.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([p2, v]) => ({ comercio: p2, monto: units(v) })),
         }

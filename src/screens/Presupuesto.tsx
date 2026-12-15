@@ -11,7 +11,7 @@ import { SegmentBar } from '../charts/charts'
 import { GROUP_LABEL, METHODS } from '../data/defaults'
 import { fmtPeriod, shiftPeriod, type Period } from '../lib/dates'
 import { fmtPct } from '../lib/money'
-import { averages, budgetLines, elapsedShare, niceRound, periodPlan, summarize, type BudgetLine } from '../engine/finance'
+import { averages, budgetLines, elapsedShare, isBizCat, niceRound, periodPlan, summarize, type BudgetLine, type Ctx } from '../engine/finance'
 
 function LineRow({ l, share, avg }: { l: BudgetLine; share: number; avg?: number }) {
   const money = useMoney()
@@ -141,10 +141,10 @@ function FlexView({ p, isCurrent }: { p: Period; isCurrent: boolean }) {
   const flexBudget = isCurrent ? sts.flexBudget : (s.flexBudget ?? 0)
   const flexSpent = plan.flexSpent
   const share = elapsedShare(p, ctx.today)
-  const suggested = avg.expense > 0 ? niceRound(Math.max(0, avg.expense - (avg.byCat.get('vivienda') ?? 0) - sumFixed(ctx.data.categories, avg.byCat))) : 0
+  const suggested = avg.ownExpense > 0 ? niceRound(Math.max(0, avg.ownExpense - (avg.byCat.get('vivienda') ?? 0) - sumFixed(ctx, avg.byCat))) : 0
   const flexCats = [...sum.byCat.entries()]
     .map(([id, v]) => ({ c: ctx.cat.get(id), v }))
-    .filter((x) => x.c && x.c.flex !== 'fixed' && x.c.group !== 'savings')
+    .filter((x) => x.c && x.c.flex !== 'fixed' && x.c.group !== 'savings' && !isBizCat(ctx, x.c))
     .sort((a, b) => b.v - a.v)
   const saveFlex = () => {
     if (!data.settings) return
@@ -247,9 +247,9 @@ function FlexView({ p, isCurrent }: { p: Period; isCurrent: boolean }) {
   )
 }
 
-function sumFixed(cats: Category[], byCat: Map<string, number>): number {
+function sumFixed(ctx: Ctx, byCat: Map<string, number>): number {
   let s = 0
-  for (const c of cats) if (c.kind === 'expense' && (c.flex === 'fixed' || c.group === 'savings') && c.id !== 'vivienda') s += byCat.get(c.id) ?? 0
+  for (const c of ctx.data.categories) if (c.kind === 'expense' && (c.flex === 'fixed' || c.group === 'savings') && c.id !== 'vivienda' && !isBizCat(ctx, c)) s += byCat.get(c.id) ?? 0
   return s
 }
 
@@ -259,7 +259,8 @@ function SplitView({ p }: { p: Period }) {
   const s = ctx.s
   const plan = periodPlan(ctx, p)
   const sum = summarize(ctx, p.start, p.end)
-  const income = plan.plannedIncome || sum.income
+  // What the businesses spend comes off before the three bags.
+  const income = plan.plannedIncome - plan.bizCosts || sum.income - sum.bizExpense
   const [split, setSplit] = useState(s.split)
   const dirty = split.needs !== s.split.needs || split.wants !== s.split.wants || split.savings !== s.split.savings
   const savingsDone = sum.byGroup.savings + plan.savingsDone
@@ -332,12 +333,12 @@ export function Presupuesto() {
   const avg = averages(ctx, 3).byCat
   const budgeted = lines.filter((l) => l.available > 0 || l.budget > 0)
   const spentNoBudget = lines.filter((l) => !l.budget && !l.carry)
-  const unbudgetedCats = data.categories.filter((c) => c.kind === 'expense' && !c.archived && !data.budgets[c.id] && (avg.get(c.id) ?? 0) > 0 && !lines.some((l) => l.cat.id === c.id && l.budget))
+  const unbudgetedCats = data.categories.filter((c) => c.kind === 'expense' && !c.archived && !isBizCat(ctx, c) && !data.budgets[c.id] && (avg.get(c.id) ?? 0) > 0 && !lines.some((l) => l.cat.id === c.id && l.budget))
   const totalBudget = budgeted.reduce((a, l) => a + l.available, 0)
   const totalSpent = lines.reduce((a, l) => a + l.spent, 0)
   const plan = periodPlan(ctx, p)
   const goalsMonthly = plan.savingsPlan
-  const toAssign = plan.plannedIncome - lines.reduce((a, l) => a + l.budget, 0) - goalsMonthly
+  const toAssign = plan.plannedIncome - plan.bizCosts - lines.reduce((a, l) => a + l.budget, 0) - goalsMonthly
 
   const setMethod = (m: BudgetMethod) => {
     if (!data.settings || m === s.method) return
@@ -347,7 +348,7 @@ export function Presupuesto() {
   }
   const suggest = () => {
     const items = data.categories
-      .filter((c) => c.kind === 'expense' && !c.archived && !data.budgets[c.id] && (avg.get(c.id) ?? 0) > 0)
+      .filter((c) => c.kind === 'expense' && !c.archived && !isBizCat(ctx, c) && !data.budgets[c.id] && (avg.get(c.id) ?? 0) > 0)
       .map((c) => ({ kind: 'budgets' as const, item: { categoryId: c.id, amount: niceRound(avg.get(c.id) ?? 0) } }))
     if (!items.length) {
       toast('Necesitamos al menos un mes de gastos para sugerir', { tone: 'info' })
@@ -412,7 +413,14 @@ export function Presupuesto() {
                 </h2>
                 <BigMoney cents={toAssign} className={`text-[34px] ${toAssign < 0 ? 'text-neg' : ''}`} decimals={false} />
                 <p className="text-sm text-mute">
-                  {toAssign === 0 ? 'Cada peso tiene una tarea. Así se hace.' : toAssign > 0 ? 'Asígnalo a una categoría o a una meta.' : 'Asignaste más de lo que vas a recibir.'} Ingreso <Money cents={plan.plannedIncome} /> · metas <Money cents={goalsMonthly} />
+                  {toAssign === 0 ? 'Cada peso tiene una tarea. Así se hace.' : toAssign > 0 ? 'Asígnalo a una categoría o a una meta.' : 'Asignaste más de lo que vas a recibir.'} Ingreso <Money cents={plan.plannedIncome} />
+                  {plan.bizCosts ? (
+                    <>
+                      {' '}
+                      · gastos de negocios <Money cents={plan.bizCosts} />
+                    </>
+                  ) : null}{' '}
+                  · metas <Money cents={goalsMonthly} />
                 </p>
               </div>
             </section>

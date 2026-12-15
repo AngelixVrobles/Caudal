@@ -1,14 +1,15 @@
 import { useState } from 'react'
-import { ArrowLeftRight, List, Plus, Scale } from 'lucide-react'
+import { ArrowLeftRight, ChevronRight, List, Plus, Scale } from 'lucide-react'
 import type { Account } from '../data/types'
 import { useData } from '../data/store'
-import { openSheet, showTxs, useDerived } from '../app/state'
+import { go, openSheet, showTxs, useDerived } from '../app/state'
 import { BigMoney, Money } from '../ui/Money'
-import { Empty, Meter, PageHead, SectionHead, Stat, Tile } from '../ui/bits'
+import { Avatar, Empty, Meter, PageHead, SectionHead, Stat, Tile } from '../ui/bits'
 import { ChartCard, LineArea } from '../charts/charts'
 import { accountTypeInfo, isDebtType } from '../data/defaults'
 import { fmtMonth } from '../lib/dates'
 import { netWorthSeries, toBase } from '../engine/finance'
+import { debtors } from '../engine/owed'
 
 function AccountRow({ a }: { a: Account }) {
   const { bal, ctx } = useDerived()
@@ -58,7 +59,7 @@ function AccountRow({ a }: { a: Account }) {
 
 export function Cuentas() {
   const data = useData()
-  const { worth, ctx, bal } = useDerived()
+  const { worth, ctx, bal, today } = useDerived()
   const [showArchived, setShowArchived] = useState(false)
   const live = data.accounts.filter((a) => !a.archived)
   const archived = data.accounts.filter((a) => a.archived)
@@ -69,6 +70,7 @@ export function Cuentas() {
   const loc = ctx.s.locale
   const first = series[0]
   const change = first ? worth.net - first.value : 0
+  const owedBy = debtors(data.receivables, today)
 
   const group = (title: string, list: Account[], id: string) =>
     list.length ? (
@@ -118,7 +120,7 @@ export function Cuentas() {
                 </p>
               ) : null}
               <div className="mt-5 grid grid-cols-2 gap-2">
-                <Stat label="Tienes">
+                <Stat label="Tienes" sub={worth.owed ? <>Con <Money cents={worth.owed} decimals="never" /> que te deben</> : undefined}>
                   <Money cents={worth.assets} decimals="never" />
                 </Stat>
                 <Stat label="Debes">
@@ -152,7 +154,31 @@ export function Cuentas() {
               {group('Para el día a día', daily, 'g-daily')}
               {group('Ahorro e inversión', saving, 'g-save')}
             </div>
-            <div className="flex flex-col gap-4">{group('Tarjetas y préstamos', debts, 'g-debt')}</div>
+            <div className="flex flex-col gap-4">
+              {group('Tarjetas y préstamos', debts, 'g-debt')}
+              {owedBy.length ? (
+                <section className="card" aria-labelledby="g-owed">
+                  <SectionHead id="g-owed" title="Te deben" action={<Money cents={worth.owed} className="font-semibold" />} />
+                  <ul>
+                    {owedBy.slice(0, 4).map((d) => (
+                      <li key={d.person} className="py-1">
+                        <button type="button" className="row-btn" onClick={() => go('medeben')}>
+                          <Avatar name={d.person} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">{d.person}</span>
+                            <span className="block truncate text-[13px] text-mute">{d.overdue ? 'Ya pasó la fecha' : d.items.length === 1 ? (d.items[0].concept || 'Pendiente') : `${d.items.length} pendientes`}</span>
+                          </span>
+                          <Money cents={d.left} className="font-semibold" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <button type="button" className="link mt-2 inline-flex items-center gap-1 text-sm" onClick={() => go('medeben')}>
+                    {owedBy.length > 4 ? `Ver a las ${owedBy.length} personas` : 'Ver en Me deben'} <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                </section>
+              ) : null}
+            </div>
           </div>
           {archived.length ? (
             <div>

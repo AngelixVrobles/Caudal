@@ -34,12 +34,12 @@ function Item({ t }: { t: Toast }) {
   const I = t.tone === 'error' ? CircleAlert : t.tone === 'info' ? Info : CircleCheck
   return (
     <div className="anim-rise pointer-events-auto flex items-center gap-3 rounded-full bg-pill py-2 pl-4 pr-2 text-on-pill shadow-none" role={t.tone === 'error' ? 'alert' : 'status'}>
-      <I size={18} aria-hidden="true" className={t.tone === 'error' ? 'text-[#e23b4a]' : ''} />
-      <span className="text-sm font-medium">{t.text}</span>
+      <I size={18} aria-hidden="true" className={`shrink-0 ${t.tone === 'error' ? 'text-[#e23b4a]' : ''}`} />
+      <span className="min-w-0 text-sm font-medium">{t.text}</span>
       {t.action ? (
         <button
           type="button"
-          className="ml-1 rounded-full px-3 py-1.5 text-sm font-semibold underline-offset-2 hover:underline"
+          className="ml-1 shrink-0 rounded-full px-3 py-1.5 text-sm font-semibold underline-offset-2 hover:underline"
           onClick={() => {
             t.action?.run()
             dismiss(t.id)
@@ -48,7 +48,7 @@ function Item({ t }: { t: Toast }) {
           {t.action.label}
         </button>
       ) : null}
-      <button type="button" className="grid h-8 w-8 place-items-center rounded-full opacity-70 hover:opacity-100" onClick={() => dismiss(t.id)} aria-label="Cerrar aviso">
+      <button type="button" className="grid h-8 w-8 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100" onClick={() => dismiss(t.id)} aria-label="Cerrar aviso">
         <X size={16} aria-hidden="true" />
       </button>
     </div>

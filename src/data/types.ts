@@ -37,6 +37,59 @@ export interface Category {
   color: ColorKey
   archived?: boolean
   order: number
+  /** The business this category belongs to: its money counts there, not in the personal budget. */
+  businessId?: string
+}
+
+/** A business or side income (a farm, a shop, freelance work): its categories add up to its profit. */
+export interface Business {
+  id: string
+  name: string
+  icon: string
+  color: ColorKey
+  archived?: boolean
+  order: number
+  createdAt: number
+}
+
+/** A payment toward money someone owes you. */
+export interface OwedPayment {
+  id: string
+  date: ISODate
+  /** Base-currency cents. */
+  amount: number
+  accountId: string
+  /** The movement it made in that account. */
+  txId?: string
+}
+
+/**
+ * Money someone owes you. A loan took money out of one of your accounts (a balance change, not spending);
+ * a sale or service on credit brings income into its category the day they pay.
+ */
+export interface Receivable {
+  id: string
+  /** Who owes it. */
+  person: string
+  /** What for: "Préstamo", "20 pollos", "Mensualidad de diciembre". */
+  concept: string
+  kind: 'loan' | 'sale'
+  /** What they owe in all, in base-currency cents. */
+  amount: number
+  date: ISODate
+  /** When they said they would pay. */
+  due?: ISODate
+  /** Sale: the income category the payments go to. */
+  categoryId?: string
+  /** Loan: the account the money left and the movement that took it out. */
+  accountId?: string
+  txId?: string
+  payments: OwedPayment[]
+  note?: string
+  /** Settled, or written off: when, and what was left unpaid. */
+  closedAt?: ISODate
+  forgiven?: number
+  createdAt: number
 }
 
 export type TxType = 'expense' | 'income' | 'transfer' | 'adjust'
@@ -171,9 +224,11 @@ export interface AppData {
   goals: Goal[]
   recurring: Recurring[]
   rules: Rule[]
+  businesses: Business[]
+  receivables: Receivable[]
   /** Newest first. */
   txs: Tx[]
 }
 
-export const LIST_DOCS = ['accounts', 'categories', 'budgets', 'goals', 'recurring', 'rules'] as const
+export const LIST_DOCS = ['accounts', 'categories', 'budgets', 'goals', 'recurring', 'rules', 'businesses', 'receivables'] as const
 export type ListDoc = (typeof LIST_DOCS)[number]

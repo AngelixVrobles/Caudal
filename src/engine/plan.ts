@@ -103,7 +103,7 @@ export function simulate(ctx: Ctx, sts: SafeToSpend, fc: Forecast, w: Worth, inp
   const leftAfter = sts.leftPeriod - hitNow
   const minAfter = fc.min.value - hitNow
   const avg = averages(ctx, 3)
-  const base = avg.needs || avg.expense
+  const base = avg.needs || avg.ownExpense
   const emergencyMonthsAfter = base > 0 ? (w.reserves - (input.mode === 'cash' ? input.price : 0)) / base : null
   const reasons: string[] = []
   let verdict: SimResult['verdict'] = 'yes'
@@ -118,7 +118,7 @@ export function simulate(ctx: Ctx, sts: SafeToSpend, fc: Forecast, w: Worth, inp
     if (verdict === 'yes') verdict = 'tight'
     reasons.push('Usarías parte de tu colchón de seguridad.')
   }
-  if (input.mode !== 'cash' && avg.income > 0 && monthly > avg.income * 0.1) {
+  if (input.mode !== 'cash' && avg.earned > 0 && monthly > avg.earned * 0.1) {
     if (verdict === 'yes') verdict = 'tight'
     reasons.push('La mensualidad sería más del 10% de tu ingreso mensual.')
   }

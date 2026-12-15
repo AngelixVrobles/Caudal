@@ -12,7 +12,7 @@ import { InsightList } from '../features/InsightList'
 import { useAI } from '../features/ai'
 import { useDictationAvailable } from '../features/voice'
 import { fmtDay, fmtPeriod, fmtRelDay } from '../lib/dates'
-import { elapsedShare, netWorthSeries, summarize } from '../engine/finance'
+import { bizOf, elapsedShare, netWorthSeries, summarize } from '../engine/finance'
 import { confirmOccurrence, nextAfter } from '../engine/recurring'
 import { defaultAccount } from '../engine/parse'
 
@@ -135,6 +135,12 @@ function Hero() {
             <>
               <dt className="text-mute">Ingreso del periodo</dt>
               <dd className="num money-sensitive text-right">{money(p.plannedIncome)}</dd>
+              {p.bizCosts ? (
+                <>
+                  <dt className="text-mute">Gastos de tus negocios</dt>
+                  <dd className="num money-sensitive text-right">−{money(p.bizCosts)}</dd>
+                </>
+              ) : null}
               <dt className="text-mute">Pagos fijos</dt>
               <dd className="num money-sensitive text-right">−{money(p.billsPaid + p.billsUpcoming)}</dd>
               <dt className="text-mute">Ahorro para metas</dt>
@@ -270,6 +276,8 @@ function BudgetCard() {
   const { lines, ctx, cur } = useDerived()
   const share = elapsedShare(ctx.period, ctx.today)
   const withBudget = lines.filter((l) => l.available > 0).sort((a, b) => b.pct - a.pct)
+  // Personal spending only: a business's costs are on its own screen.
+  const own = [...cur.byCat.entries()].filter(([id]) => !bizOf(ctx, id))
   return (
     <section className="card" aria-labelledby="bud-t">
       <SectionHead id="bud-t" title={`Presupuesto · ${fmtPeriod(ctx.period, ctx.s.locale, ctx.s.startDay)}`.replace(/ \d{4}$/, '')} action={<LinkButton onClick={() => go('presupuesto')}>Ver todo</LinkButton>} />
@@ -298,9 +306,9 @@ function BudgetCard() {
             </li>
           ))}
         </ul>
-      ) : cur.byCat.size ? (
+      ) : own.length ? (
         <ul className="flex flex-col gap-3">
-          {[...cur.byCat.entries()]
+          {own
             .sort((a, b) => b[1] - a[1])
             .slice(0, 5)
             .map(([id, v]) => {
@@ -315,7 +323,7 @@ function BudgetCard() {
             })}
         </ul>
       ) : (
-        <p className="text-sm text-mute">Cuando registres gastos verás aquí en qué se va tu dinero.</p>
+        <p className="text-sm text-mute">{cur.bizExpense ? 'Aquí verás tus gastos personales. Los de tus negocios están en Negocios.' : 'Cuando registres gastos verás aquí en qué se va tu dinero.'}</p>
       )}
     </section>
   )

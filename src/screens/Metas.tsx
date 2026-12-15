@@ -156,7 +156,7 @@ export function Metas() {
         </ul>
       ) : (
         <div className="card">
-          <Empty icon="Target" title="Tu primera meta" body="Un viaje, un enganche, tu fondo de emergencia. Ponle cifra y fecha y te decimos cuánto apartar cada mes.">
+          <Empty icon="Target" title="Tu primera meta" body="Un viaje, el inicial de un apartamento, tu fondo de emergencia. Ponle cifra y fecha y te decimos cuánto apartar cada mes.">
             <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'goal' })}>
               <Plus size={16} aria-hidden="true" /> Crear meta
             </button>

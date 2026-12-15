@@ -1,5 +1,5 @@
 // Example data, created only when the person asks for it ("Probar con datos de ejemplo").
-import type { Account, Budget, Goal, Recurring, Rule, Settings, Tx } from './types'
+import type { Account, Budget, Business, Category, Goal, Receivable, Recurring, Rule, Settings, Tx } from './types'
 import { defaultCategories, PRICE_SCALE } from './defaults'
 import { addDays, addMonths, parseISO, toISO, type ISODate } from '../lib/dates'
 import { nextAfter } from '../engine/recurring'
@@ -23,7 +23,9 @@ export interface DemoSet {
   goals: Goal[]
   budgets: Budget[]
   rules: Rule[]
-  categories: ReturnType<typeof defaultCategories>
+  categories: Category[]
+  businesses: Business[]
+  receivables: Receivable[]
 }
 
 export function buildDemo(base: Settings, today: ISODate): DemoSet {
@@ -64,16 +66,18 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
   // the checking account never dips below zero.
   const bal = new Map(accounts.map((a) => [a.id, a.opening]))
   const move = (id: string, v: number) => bal.set(id, (bal.get(id) ?? 0) + v)
-  const add = (date: ISODate, amount: number, type: Tx['type'], accountId: string, payee: string, categoryId?: string, extra: Partial<Tx> = {}) => {
-    if (date > today) return
+  const add = (date: ISODate, amount: number, type: Tx['type'], accountId: string, payee: string, categoryId?: string, extra: Partial<Tx> = {}): string | undefined => {
+    if (date > today) return undefined
     n++
-    txs.push({ id: `demo-${n}`, date, amount, type, accountId, payee, categoryId, source: 'demo', createdAt: n, ...extra })
-    if (type === 'income') move(accountId, amount)
+    const id = `demo-${n}`
+    txs.push({ id, date, amount, type, accountId, payee, categoryId, source: 'demo', createdAt: n, ...extra })
+    if (type === 'income' || type === 'adjust') move(accountId, amount)
     else if (type === 'expense') move(accountId, -amount)
     else if (type === 'transfer' && extra.toAccountId) {
       move(accountId, -amount)
       move(extra.toAccountId, amount)
     }
+    return id
   }
 
   // Recurring items, posted from start to today in date order with everything else.
@@ -147,6 +151,43 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     const day = d
     scheduled.push({ date: day, run: () => add(day, m(495), 'expense', 'demo-tdc', 'Disney+', 'suscripciones') })
   }
+
+  // A small home bakery: orders on Fridays, supplies on Wednesdays, gas for the oven each month.
+  // Its own random stream, so the rest of the example stays as it was.
+  const rb = rng(5150)
+  const bb = (a: number, b: number) => a + (b - a) * rb()
+  const BIZ_IN = 'demo-c-rep-in'
+  const BIZ_OUT = 'demo-c-rep-out'
+  for (let d = addDays(start, 7); d <= today; d = addDays(d, 1)) {
+    const day = d
+    const dt = parseISO(day)
+    if (dt.getDay() === 5 && rb() < 0.85) {
+      const v = m(bb(1_800, 4_400))
+      const to = rb() < 0.6 ? 'demo-efectivo' : 'demo-nomina'
+      const what = ['Bizcocho de cumpleaños', 'Pedido de cupcakes', 'Bizcocho para baby shower', 'Dulces para fiesta'][Math.floor(rb() * 4)]
+      scheduled.push({ date: day, run: () => add(day, v, 'income', to, what, BIZ_IN) })
+    }
+    if (dt.getDay() === 3 && rb() < 0.8) {
+      const v = m(bb(800, 1_600))
+      const what = ['Harina y azúcar', 'Huevos y mantequilla', 'Cajas y decoración'][Math.floor(rb() * 3)]
+      scheduled.push({ date: day, run: () => add(day, v, 'expense', 'demo-nomina', what, BIZ_OUT) })
+    }
+    if (dt.getDate() === 4) scheduled.push({ date: day, run: () => add(day, m(650), 'expense', 'demo-nomina', 'Gas para el horno', BIZ_OUT) })
+  }
+
+  // People who owe you: a cake sold on credit with a deposit, a loan with one payment back,
+  // a small order not paid yet, and one already settled.
+  const ids: Record<string, string | undefined> = {}
+  const at = (key: string, date: ISODate, run: () => string | undefined) => scheduled.push({ date, run: () => (ids[key] = run()) })
+  const carmenDate = addDays(today, -9)
+  const luisDate = addDays(today, -40)
+  const luisBack = addDays(today, -19)
+  const pedroDate = addDays(today, -58)
+  const pedroPaid = addDays(today, -44)
+  at('carmen', carmenDate, () => add(carmenDate, m(2_000), 'income', 'demo-efectivo', 'Doña Carmen', BIZ_IN, { note: 'Bizcocho para 30 personas' }))
+  at('luisOut', luisDate, () => add(luisDate, -m(8_000), 'adjust', 'demo-nomina', 'Préstamo a Luis'))
+  at('luisBack', luisBack, () => add(luisBack, m(3_000), 'adjust', 'demo-nomina', 'Pago de Luis'))
+  at('pedro', pedroPaid, () => add(pedroPaid, m(6_500), 'income', 'demo-nomina', 'Pedro', BIZ_IN, { note: 'Bizcocho de boda' }))
   scheduled.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
   let next = 0
 
@@ -265,5 +306,25 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     buffer: m(5_000),
   }
   const rules: Rule[] = [{ id: 'demo-rule-colmado', match: 'colmado', categoryId: 'super', createdAt: 0 }]
-  return { settings, accounts, txs, recurring: recur, goals, budgets, rules, categories: defaultCategories() }
+
+  const businesses: Business[] = [{ id: 'demo-b-reposteria', name: 'Repostería', icon: 'CakeSlice', color: 'pink', order: 0, createdAt: 0 }]
+  const starter = defaultCategories()
+  const top = starter.reduce((x, c) => Math.max(x, c.order), 0) + 1
+  const categories: Category[] = [
+    ...starter,
+    { id: BIZ_IN, name: 'Repostería', kind: 'income', group: 'income', flex: 'flexible', icon: 'CakeSlice', color: 'pink', order: top, businessId: 'demo-b-reposteria' },
+    { id: BIZ_OUT, name: 'Repostería', kind: 'expense', group: 'needs', flex: 'flexible', icon: 'CakeSlice', color: 'pink', order: top + 1, businessId: 'demo-b-reposteria' },
+  ]
+
+  const paid = (key: string, date: ISODate, amount: number, accountId: string): Receivable['payments'] => {
+    const txId = ids[key]
+    return txId ? [{ id: `p-${key}`, date, amount, accountId, txId }] : []
+  }
+  const receivables: Receivable[] = [
+    { id: 'demo-o-carmen', person: 'Doña Carmen', concept: 'Bizcocho para 30 personas', kind: 'sale', amount: m(4_800), date: carmenDate, due: addDays(today, 3), categoryId: BIZ_IN, payments: paid('carmen', carmenDate, m(2_000), 'demo-efectivo'), note: 'Dio un adelanto al encargarlo.', createdAt: 0 },
+    { id: 'demo-o-luis', person: 'Luis', concept: 'Préstamo', kind: 'loan', amount: m(8_000), date: luisDate, due: addDays(today, -5), accountId: 'demo-nomina', ...(ids.luisOut ? { txId: ids.luisOut } : {}), payments: paid('luisBack', luisBack, m(3_000), 'demo-nomina'), note: 'Para arreglar el carro.', createdAt: 0 },
+    { id: 'demo-o-ana', person: 'Ana', concept: 'Cupcakes para la oficina', kind: 'sale', amount: m(1_800), date: addDays(today, -2), categoryId: BIZ_IN, payments: [], createdAt: 0 },
+    { id: 'demo-o-pedro', person: 'Pedro', concept: 'Bizcocho de boda', kind: 'sale', amount: m(6_500), date: pedroDate, due: addDays(pedroDate, 10), categoryId: BIZ_IN, payments: paid('pedro', pedroPaid, m(6_500), 'demo-nomina'), closedAt: pedroPaid, createdAt: 0 },
+  ]
+  return { settings, accounts, txs, recurring: recur, goals, budgets, rules, categories, businesses, receivables }
 }

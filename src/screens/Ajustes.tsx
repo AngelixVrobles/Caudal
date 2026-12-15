@@ -548,13 +548,15 @@ const GROUP_LABEL: Record<Category['group'], string> = { needs: 'Necesidad', wan
 const FLEX_LABEL: Record<Category['flex'], string> = { fixed: 'fijo', flexible: 'flexible', nonmonthly: 'no mensual' }
 
 function CatRow({ c }: { c: Category }) {
+  const { businesses } = useData()
+  const biz = c.businessId ? businesses.find((b) => b.id === c.businessId) : undefined
   return (
     <li>
       <button type="button" className="row-btn flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left" onClick={() => openSheet({ kind: 'category', category: c })}>
         <Tile icon={c.icon} color={c.color} size={34} />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{c.name}</span>
-          <span className="block text-[12px] text-mute">{c.kind === 'income' ? 'Ingreso' : `${GROUP_LABEL[c.group]} · ${FLEX_LABEL[c.flex]}`}</span>
+          <span className="block text-[12px] text-mute">{biz ? `Negocio · ${biz.name}` : c.kind === 'income' ? 'Ingreso' : `${GROUP_LABEL[c.group]} · ${FLEX_LABEL[c.flex]}`}</span>
         </span>
         <ChevronRight size={18} className="shrink-0 text-mute" aria-hidden="true" />
       </button>

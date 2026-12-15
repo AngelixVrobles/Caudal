@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import type { Account, AppData, Category, Goal, Recurring, Settings, Tx } from '../data/types'
+import type { Account, AppData, Business, Category, Goal, Receivable, Recurring, Settings, Tx } from '../data/types'
 import { useData, useSettings } from '../data/store'
 import { todayISO, type ISODate } from '../lib/dates'
 import * as F from '../engine/finance'
@@ -8,7 +8,7 @@ import { detectRecurring, dueToConfirm, upcoming, type Detected, type Upcoming }
 
 // --- Routes (plain #name hashes) ---------------------------------------------------
 
-export const ROUTES = ['inicio', 'movimientos', 'presupuesto', 'metas', 'recurrentes', 'cuentas', 'reportes', 'deudas', 'asistente', 'ajustes'] as const
+export const ROUTES = ['inicio', 'movimientos', 'presupuesto', 'metas', 'recurrentes', 'negocios', 'cuentas', 'reportes', 'deudas', 'medeben', 'asistente', 'ajustes'] as const
 export type Route = (typeof ROUTES)[number]
 
 const readRoute = (): Route => {
@@ -71,7 +71,11 @@ export type SheetState =
   | { kind: 'contribute'; goal: Goal }
   | { kind: 'recurring'; rec?: Recurring; draft?: Partial<Recurring> }
   | { kind: 'budget'; categoryId: string }
-  | { kind: 'category'; category?: Category }
+  | { kind: 'category'; category?: Category; draft?: Partial<Category> }
+  | { kind: 'business'; business?: Business }
+  | { kind: 'owed'; owed?: Receivable; draft?: Partial<Receivable> }
+  | { kind: 'owedPay'; owed: Receivable }
+  | { kind: 'owedNote'; person: string }
   | { kind: 'simulate' }
   | { kind: 'csv' }
   | { kind: 'palette' }
