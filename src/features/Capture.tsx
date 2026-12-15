@@ -256,6 +256,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
                 placeholder="Ej. 350 colmado ayer con efectivo…"
                 value={text}
                 autoFocus={mode === 'text'}
+                data-autofocus={mode === 'text' ? 'always' : undefined}
                 autoComplete="off"
                 enterKeyHint="done"
                 onChange={(e) => {

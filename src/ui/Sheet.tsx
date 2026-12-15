@@ -26,7 +26,9 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
         d.setAttribute('open', '')
       }
       // showModal() moves focus to the first button (the close X); a field marked data-autofocus takes it back.
-      d.querySelector<HTMLElement>('[data-autofocus]')?.focus()
+      // On touch screens only fields made for typing right away ("always") do: elsewhere the keyboard would cover the sheet.
+      const f = d.querySelector<HTMLElement>('[data-autofocus]')
+      if (f && (f.dataset.autofocus === 'always' || window.matchMedia('(pointer: fine)').matches)) f.focus()
     } else if (!open && d.open) d.close()
   }, [open])
   useEffect(() => {

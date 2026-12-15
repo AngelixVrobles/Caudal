@@ -3,6 +3,7 @@ import type { Account, AppData, Category, Goal, Recurring, Settings, Tx } from '
 import { useData, useSettings } from '../data/store'
 import { todayISO, type ISODate } from '../lib/dates'
 import * as F from '../engine/finance'
+import { WEB } from './target'
 import { buildInsights, health, type Health, type Insight } from '../engine/insights'
 import { detectRecurring, dueToConfirm, upcoming, type Detected, type Upcoming } from '../engine/recurring'
 
@@ -13,7 +14,7 @@ export type Route = (typeof ROUTES)[number]
 
 const readRoute = (): Route => {
   const h = location.hash.replace(/^#/, '') as Route
-  return (ROUTES as readonly string[]).includes(h) ? h : 'inicio'
+  return (ROUTES as readonly string[]).includes(h) && !(WEB && h === 'asistente') ? h : 'inicio'
 }
 let route: Route = readRoute()
 const routeSubs = new Set<() => void>()

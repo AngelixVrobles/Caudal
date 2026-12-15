@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { use, errCode, type Dictation } from '../app/platform'
+import { WEB } from '../app/target'
+import { webSpeech } from './webSpeech'
 
 // One dictation namespace for the page; events go to whichever control started it.
 let dict: Dictation | null = null
@@ -9,7 +11,9 @@ type Listener = { partial: (t: string) => void; final: (t: string) => void; stat
 let active: Listener | null = null
 const ready = new Set<() => void>()
 
-void use<Dictation>('dictation').then((d) => {
+// Inside Claude: Claude's dictation. The standalone app uses the browser's own speech recognition.
+void use<Dictation>('dictation').then((found) => {
+  const d = found ?? (WEB ? webSpeech() : null)
   if (!d) return
   dict = d
   if (!wired) {

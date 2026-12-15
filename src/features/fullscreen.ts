@@ -1,13 +1,15 @@
 import { useSyncExternalStore } from 'react'
 import { toast } from '../ui/toast'
+import { isStandalone } from '../app/target'
 
 /**
  * Full screen hides Claude's bar above the app, and the browser's own bars too.
  * Browsers that cannot do it (iPhone, some in-app views) report false, and the app shows no button.
+ * Neither does the installed app, which has no browser bars to hide.
  */
 export function canFullscreen(): boolean {
   try {
-    return document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === 'function'
+    return document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === 'function' && !isStandalone()
   } catch {
     return false
   }

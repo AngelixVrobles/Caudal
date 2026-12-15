@@ -65,6 +65,7 @@ export function AmountInput({
         inputMode="decimal"
         autoComplete="off"
         autoFocus={autoFocus}
+        data-autofocus={autoFocus ? '' : undefined}
         aria-label={ariaLabel}
         aria-invalid={ariaInvalid || undefined}
         className={`num w-full bg-transparent outline-none ${large ? 'display text-[34px]' : 'text-base'}`}

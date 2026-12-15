@@ -5,11 +5,13 @@ import { isISODate, addDays, type ISODate } from '../lib/dates'
 import { prettyPayee, uid } from '../lib/text'
 import { guessCategory } from '../engine/parse'
 import { store, useSettings } from '../data/store'
+import { WEB } from '../app/target'
 
 // --- availability --------------------------------------------------------------------
 
 type AiState = 'unknown' | 'ready' | 'off'
-let state: AiState = 'unknown'
+// The web app runs outside Claude: no AI, known from the start.
+let state: AiState = WEB ? 'off' : 'unknown'
 let sampleFn: SampleFn | null = null
 let images = false
 let tools = false

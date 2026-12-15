@@ -12,6 +12,8 @@ import { fmtRelDay } from '../lib/dates'
 import { norm, uid } from '../lib/text'
 import { parseMany } from '../engine/parse'
 import { canFullscreen, toggleFullscreen, useFullscreen } from './fullscreen'
+import { useAI } from './ai'
+import { WEB } from '../app/target'
 
 interface Item {
   id: string
@@ -31,6 +33,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const { ctx, today } = useDerived()
   const { privacy } = useUI()
   const full = useFullscreen()
+  const ai = useAI()
   const money = useMoney()
   const fid = useId()
   const [q, setQ] = useState('')
@@ -82,8 +85,13 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const mode = resolveMode(s.theme)
   const actions: Item[] = [
     { id: 'a-new', group: 'Acciones', label: 'Agregar movimiento', hint: 'N', icon: ic(Plus), run: () => openSheet({ kind: 'capture' }), keywords: 'nuevo gasto ingreso capturar' },
-    { id: 'a-photo', group: 'Acciones', label: 'Escanear factura', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura ticket' },
-    { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => openSheet({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },
+    // Reading a photo or a bank text takes the AI.
+    ...(ai.state !== 'off'
+      ? [
+          { id: 'a-photo', group: 'Acciones', label: 'Escanear factura', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura ticket' },
+          { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => openSheet({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },
+        ]
+      : []),
     { id: 'a-transfer', group: 'Acciones', label: 'Transferencia entre cuentas', icon: ic(ArrowLeftRight), run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), keywords: 'mover pasar dinero' },
     { id: 'a-sim', group: 'Acciones', label: '¿Me alcanza?', hint: 'Simular una compra', icon: ic(Calculator), run: () => openSheet({ kind: 'simulate' }), keywords: 'simular comprar cuotas sin intereses credito' },
     { id: 'a-csv', group: 'Acciones', label: 'Importar CSV del banco', icon: ic(FileSpreadsheet), run: () => openSheet({ kind: 'csv' }), keywords: 'excel archivo' },
@@ -112,7 +120,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
             hint: 'F',
             icon: full ? ic(Minimize2) : ic(Maximize2),
             run: () => (void toggleFullscreen(), onClose()),
-            keywords: 'barra claude ventana maximizar ocultar fullscreen',
+            keywords: WEB ? 'barra navegador ventana maximizar ocultar fullscreen' : 'barra claude ventana maximizar ocultar fullscreen',
           },
         ]
       : []),
@@ -150,7 +158,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
         <Search size={18} className="shrink-0 text-faint" aria-hidden="true" />
         <input
           className="min-w-0 flex-1 bg-transparent text-[17px] outline-none"
-          data-autofocus
+          data-autofocus="always"
           role="combobox"
           aria-expanded={items.length > 0}
           aria-controls={`${fid}-list`}

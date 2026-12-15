@@ -9,6 +9,7 @@ import { TxRow } from '../ui/TxRow'
 import { toast } from '../ui/toast'
 import { useAI, categorize, aiError } from '../features/ai'
 import { saveFile, savedMessage, txsCsv } from '../features/files'
+import { useDictationAvailable } from '../features/voice'
 import { fmtDay, fmtPeriod, fmtRelDay, periodFor, shiftPeriod, type ISODate, type Period } from '../lib/dates'
 import { norm } from '../lib/text'
 import { parseAmount } from '../lib/money'
@@ -28,6 +29,8 @@ export function Movimientos() {
   const { ctx, today } = useDerived()
   const { filter } = useUI()
   const ai = useAI()
+  const canDictate = useDictationAvailable()
+  const ways = ['uno por uno', ...(canDictate ? ['dictando'] : []), ...(ai.state !== 'off' ? ['con foto de la factura'] : []), 'importando el CSV de tu banco']
   const fid = useId()
   const s = ctx.s
   const [q, setQ] = useState(filter.q ?? '')
@@ -272,7 +275,7 @@ export function Movimientos() {
               )}
             </Empty>
           ) : (
-            <Empty icon="Receipt" title="Aún no hay movimientos" body="Agrégalos uno por uno, dictando, con foto de la factura o importando el CSV de tu banco.">
+            <Empty icon="Receipt" title="Aún no hay movimientos" body={`Agrégalos ${ways.slice(0, -1).join(', ')} o ${ways[ways.length - 1]}.`}>
               <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'capture' })}>
                 <Plus size={16} aria-hidden="true" /> Agregar
               </button>

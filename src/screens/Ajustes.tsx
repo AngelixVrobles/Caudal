@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import {
-  ChevronRight, Cloud, CloudOff, Download, FileSpreadsheet, Keyboard, LockKeyhole, MonitorDown, Plus, RotateCcw, ShieldCheck,
+  ChevronRight, Cloud, CloudOff, Download, FileSpreadsheet, Keyboard, LockKeyhole, MonitorDown, MonitorSmartphone, Plus, RotateCcw, ShieldCheck,
   Trash2, Upload, X,
 } from 'lucide-react'
 import type { BudgetMethod, Category, Rule, Settings, Theme } from '../data/types'
@@ -9,7 +9,10 @@ import { openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
 import { useAI, aiAvailable } from '../features/ai'
 import { installDesktop, useDesktop } from '../features/desktop'
 import { canFullscreen, toggleFullscreen, useFullscreen } from '../features/fullscreen'
-import { saveFile, savedMessage, txsCsv } from '../features/files'
+import { downloadBackup, markBackup, readBackup, saveFile, savedMessage, txsCsv, useLastBackup } from '../features/files'
+import { installApp, useInstall } from '../features/install'
+import { WEB } from '../app/target'
+import { diffDays, toISO } from '../lib/dates'
 import { clearPin, lockNow, pinSupported, usePinOn } from '../features/pin'
 import { PinSetupSheet } from '../features/PinLock'
 import { AmountInput, Segmented, Toggle } from '../ui/Field'
@@ -283,7 +286,7 @@ function Look({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }
             checked={full}
             onChange={() => void toggleFullscreen()}
             label="Pantalla completa"
-            description="Oculta la barra de Claude y la del navegador. Sal con Esc o con este mismo botón. Atajo: F."
+            description={`Oculta ${WEB ? 'la barra del navegador' : 'la barra de Claude y la del navegador'}. Sal con Esc o con este mismo botón. Atajo: F.`}
           />
         </div>
       ) : null}
@@ -350,6 +353,7 @@ function Security() {
 
 function AiPrefs({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
   const ai = useAI()
+  if (WEB) return null
   return (
     <Section id="ia" title="Inteligencia artificial">
       <Toggle
@@ -527,6 +531,40 @@ function DesktopPrefs() {
   )
 }
 
+/** The web app: install it from the browser, so it opens like any other app. */
+function InstallPrefs() {
+  const inst = useInstall()
+  if (!WEB) return null
+  return (
+    <Section id="instalar" title="Instalar Caudal" sub="En tu pantalla de inicio se abre como una app: a pantalla completa, sin la barra del navegador y también sin conexión.">
+      {inst.standalone ? (
+        <span className="badge badge-pos">
+          <ShieldCheck size={12} aria-hidden="true" /> Estás usando la app instalada
+        </span>
+      ) : inst.installed ? (
+        <p className="text-[14px] text-mute">Caudal quedó instalada. Ábrela desde tu pantalla de inicio o tus apps.</p>
+      ) : inst.canPrompt ? (
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => void installApp()}>
+          <MonitorDown size={16} aria-hidden="true" /> Instalar Caudal
+        </button>
+      ) : inst.ios ? (
+        <p className="text-[14px]">
+          Toca el botón Compartir de Safari y elige agregarla a la pantalla de inicio. Instalada, el iPhone conserva tus datos aunque pases días sin abrirla; en
+          Safari podrían borrarse si pasas una semana sin usarla.
+        </p>
+      ) : (
+        <p className="text-[14px]">Abre el menú de tu navegador y elige instalar la app o agregarla a la pantalla de inicio. En Chrome y Edge también aparece un botón en la barra de direcciones.</p>
+      )}
+    </Section>
+  )
+}
+
+function lastBackupText(at: number | null, today: string): string {
+  if (at === null) return 'Aún no has descargado un respaldo en este dispositivo.'
+  const days = diffDays(today, toISO(new Date(at)))
+  return `Último respaldo: ${days <= 0 ? 'hoy' : days === 1 ? 'ayer' : `hace ${days} días`}.`
+}
+
 function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
   const data = useData()
   const st = useStatus()
@@ -534,11 +572,7 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
   const file = useRef<HTMLInputElement>(null)
   const counts = `${fmtNumber(data.txs.length, s.locale)} movimientos · ${data.accounts.length} cuentas · ${data.goals.length} metas`
 
-  const backup = async () => {
-    const r = await saveFile(`caudal-respaldo-${today}.json`, JSON.stringify(store.exportAll(), null, 1))
-    const m = savedMessage(r, 'Respaldo')
-    if (m) toast(m.text, { tone: m.tone })
-  }
+  const last = useLastBackup()
   const csv = async () => {
     const r = await saveFile(`caudal-movimientos-${today}.csv`, txsCsv(data.txs, ctx))
     const m = savedMessage(r, 'CSV')
@@ -546,22 +580,16 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
   }
   const restore = async (f: File | undefined) => {
     if (!f) return
-    if (f.size > 20 * 1024 * 1024) return toast('Ese archivo es demasiado grande para ser un respaldo. Elige el .json que descargaste en Ajustes.', { tone: 'error' })
-    let raw: unknown
-    try {
-      raw = JSON.parse(await f.text())
-    } catch {
-      return toast('No pudimos leer ese archivo. Elige el .json que descargaste en Ajustes.', { tone: 'error' })
-    }
-    const docs = (raw as { app?: unknown; docs?: Record<string, { items?: Record<string, unknown> }> } | null)?.docs
-    if ((raw as { app?: unknown } | null)?.app !== 'caudal' || !docs || typeof docs !== 'object') return toast('Ese archivo no es un respaldo de Caudal. Elige el .json que descargaste en Ajustes.', { tone: 'error' })
-    const n = Object.values(docs).reduce((sum, d) => sum + (d && typeof d.items === 'object' && d.items ? Object.keys(d.items).length : 0), 0)
+    const b = await readBackup(f)
+    if ('error' in b) return toast(b.error, { tone: 'error' })
     ask({
       title: 'Restaurar respaldo',
-      body: `Se combinarán ${fmtNumber(n, s.locale)} elementos con tus datos actuales. Lo que tenga el mismo identificador se reemplaza; lo demás se conserva.`,
+      body: `Se combinarán ${fmtNumber(b.items, s.locale)} elementos con tus datos actuales. Lo que tenga el mismo identificador se reemplaza; lo demás se conserva.`,
       label: 'Restaurar',
       run: () => {
-        const r = store.importAll(raw)
+        const r = store.importAll(b.raw)
+        // The file just restored is itself a recent copy.
+        if (r.ok) markBackup()
         toast(r.ok ? `Respaldo restaurado: ${fmtNumber(r.count, s.locale)} elementos` : 'No se pudo restaurar el respaldo.', { tone: r.ok ? 'ok' : 'error' })
       },
     })
@@ -570,22 +598,36 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
   return (
     <Section id="datos" title="Tus datos">
       <div className="flex items-start gap-3 rounded-2xl bg-sunken p-3.5">
-        {st.mode === 'local' ? <CloudOff size={20} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" /> : <Cloud size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />}
+        {WEB ? (
+          <MonitorSmartphone size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+        ) : st.mode === 'local' ? (
+          <CloudOff size={20} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+        ) : (
+          <Cloud size={20} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+        )}
         <div className="text-[14px]">
           <div className="font-medium">
-            {st.mode === 'local'
-              ? 'Modo local: tus datos viven solo en este navegador.'
-              : st.mode === 'db'
-                ? st.pending
-                  ? 'Guardando cambios…'
-                  : 'Guardado en tu cuenta de Claude. Solo tú puedes verlo.'
-                : 'Conectando…'}
+            {WEB
+              ? 'Guardado solo en este dispositivo. Nadie más puede verlo.'
+              : st.mode === 'local'
+                ? 'Modo local: tus datos viven solo en este navegador.'
+                : st.mode === 'db'
+                  ? st.pending
+                    ? 'Guardando cambios…'
+                    : 'Guardado en tu cuenta de Claude. Solo tú puedes verlo.'
+                  : 'Conectando…'}
           </div>
           <div className="mt-0.5 text-mute">{counts}</div>
+          {WEB ? <div className="mt-0.5 text-mute">{lastBackupText(last, today)}</div> : null}
         </div>
       </div>
+      {WEB ? (
+        <p className="mt-3 text-[13px] text-mute">
+          Si borras los datos del navegador o cambias de teléfono, el respaldo es tu copia. ¿Vienes de Caudal en Claude? Descarga allí el respaldo, en Ajustes, y restáuralo aquí.
+        </p>
+      ) : null}
       <div className="mt-4 grid gap-2 sm:grid-cols-2">
-        <button type="button" className="btn btn-soft justify-start" onClick={() => void backup()}>
+        <button type="button" className="btn btn-soft justify-start" onClick={() => void downloadBackup()}>
           <Download size={18} aria-hidden="true" /> Descargar respaldo
         </button>
         <button type="button" className="btn btn-soft justify-start" onClick={() => file.current?.click()} disabled={st.readOnly}>
@@ -679,6 +721,7 @@ export function Ajustes() {
         <Categories />
         <Rules />
         <DesktopPrefs />
+        <InstallPrefs />
         <DataPrefs s={s} ask={setAsk} />
         <p className="pb-4 text-center text-[13px] text-mute">Caudal · Tus finanzas, claras y privadas.</p>
       </div>
