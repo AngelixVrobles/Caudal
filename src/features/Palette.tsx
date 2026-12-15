@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, Eye, EyeOff, FileSpreadsheet, Keyboard, Landmark, Moon, Plus, Repeat, Search, Sun, Target, Zap } from 'lucide-react'
+import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, Eye, EyeOff, FileSpreadsheet, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Sun, Target, Zap } from 'lucide-react'
 import type { Tx } from '../data/types'
 import { store, useData, useSettings } from '../data/store'
 import { go, openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
@@ -11,6 +11,7 @@ import { useMoney } from '../ui/Money'
 import { fmtRelDay } from '../lib/dates'
 import { norm, uid } from '../lib/text'
 import { parseMany } from '../engine/parse'
+import { canFullscreen, toggleFullscreen, useFullscreen } from './fullscreen'
 
 interface Item {
   id: string
@@ -29,6 +30,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const s = useSettings()
   const { ctx, today } = useDerived()
   const { privacy } = useUI()
+  const full = useFullscreen()
   const money = useMoney()
   const fid = useId()
   const [q, setQ] = useState('')
@@ -101,6 +103,19 @@ export function Palette({ onClose }: { onClose: () => void }) {
       keywords: 'apariencia modo oscuro claro',
     },
     { id: 'a-keys', group: 'Acciones', label: 'Atajos de teclado', hint: '?', icon: ic(Keyboard), run: () => openSheet({ kind: 'shortcuts' }) },
+    ...(canFullscreen()
+      ? [
+          {
+            id: 'a-full',
+            group: 'Acciones',
+            label: full ? 'Salir de pantalla completa' : 'Pantalla completa',
+            hint: 'F',
+            icon: full ? ic(Minimize2) : ic(Maximize2),
+            run: () => (void toggleFullscreen(), onClose()),
+            keywords: 'barra claude ventana maximizar ocultar fullscreen',
+          },
+        ]
+      : []),
   ]
   const nav: Item[] = NAV.map((n) => ({ id: `n-${n.id}`, group: 'Ir a', label: n.label, hint: `G ${n.key.toUpperCase()}`, icon: <n.icon size={18} aria-hidden="true" />, run: () => (go(n.id), onClose()), keywords: n.hint }))
   const match = (i: Item) => !nq || norm(`${i.label} ${i.keywords ?? ''}`).includes(nq)
@@ -135,7 +150,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
         <Search size={18} className="shrink-0 text-faint" aria-hidden="true" />
         <input
           className="min-w-0 flex-1 bg-transparent text-[17px] outline-none"
-          autoFocus
+          data-autofocus
           role="combobox"
           aria-expanded={items.length > 0}
           aria-controls={`${fid}-list`}

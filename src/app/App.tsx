@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Cloud, CloudOff, Ellipsis, Eye, EyeOff, Info, LockKeyhole, Plus, Search, Settings, TriangleAlert, X } from 'lucide-react'
+import { AppWindow, Cloud, CloudOff, Ellipsis, Eye, EyeOff, Info, LockKeyhole, Maximize2, Minimize2, MonitorDown, Plus, Search, Settings, TriangleAlert, X } from 'lucide-react'
 import { store, useData, useSettings, useStatus } from '../data/store'
 import { go, openSheet, togglePrivacy, useRoute, useUI, type Route } from './state'
 import { NAV, navOf } from './nav'
@@ -8,7 +8,8 @@ import { Logo } from '../ui/Logo'
 import { Toaster, toast } from '../ui/toast'
 import { Confirm, type ConfirmReq } from '../ui/Confirm'
 import { Sheets } from '../features/Sheets'
-import { DesktopBridge } from '../features/desktop'
+import { DesktopBridge, installDesktop, useDesktop } from '../features/desktop'
+import { canFullscreen, toggleFullscreen, useFullscreen } from '../features/fullscreen'
 import { Onboarding } from '../features/Onboarding'
 import { PinLock } from '../features/PinLock'
 import { lockNow, useLocked, usePinOn } from '../features/pin'
@@ -69,7 +70,10 @@ function useShortcuts(on: boolean) {
         e.preventDefault()
         search()
       } else if (k === 'p') togglePrivacy()
-      else if (e.key === '?') openSheet({ kind: 'shortcuts' })
+      else if (k === 'f' && canFullscreen()) {
+        e.preventDefault()
+        void toggleFullscreen()
+      } else if (e.key === '?') openSheet({ kind: 'shortcuts' })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -99,14 +103,40 @@ function SyncLine() {
   )
 }
 
+/** Ways to use Caudal without Claude's bar on top: full screen, or the desktop app in its own window. */
+function useWindowOptions() {
+  const dk = useDesktop()
+  const full = useFullscreen()
+  return { dk, full, canFull: canFullscreen() && !dk.inApp }
+}
+
+const sideItem = 'flex min-h-[40px] items-center gap-3 rounded-full px-3.5 text-[14px] text-mute hover:bg-surface hover:text-ink'
+
 function Sidebar({ route }: { route: Route }) {
   const ui = useUI()
   const pin = usePinOn()
+  const { dk, full, canFull } = useWindowOptions()
+  const d = dk.d
   return (
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col border-r border-divider bg-canvas px-3 py-5 lg:flex" aria-label="Barra lateral">
-      <button type="button" onClick={() => go('inicio')} className="mx-2 flex items-center rounded-full self-start" aria-label="Caudal, ir a Inicio">
-        <Logo size={30} word />
-      </button>
+      <div className="mx-2 flex items-center justify-between">
+        <button type="button" onClick={() => go('inicio')} className="flex items-center rounded-full" aria-label="Caudal, ir a Inicio">
+          <Logo size={30} word />
+        </button>
+        {canFull ? (
+          <button
+            type="button"
+            className="icon-btn -my-[7px] -mr-2 text-mute hover:text-ink"
+            onClick={() => void toggleFullscreen()}
+            aria-pressed={full}
+            aria-label="Pantalla completa"
+            aria-keyshortcuts="F"
+            title="Pantalla completa (F)"
+          >
+            {full ? <Minimize2 size={19} aria-hidden="true" /> : <Maximize2 size={19} aria-hidden="true" />}
+          </button>
+        ) : null}
+      </div>
       <button type="button" className="btn btn-primary mx-1 mt-6" onClick={addTx}>
         <Plus size={18} aria-hidden="true" /> Agregar movimiento
       </button>
@@ -143,19 +173,24 @@ function Sidebar({ route }: { route: Route }) {
         </ul>
       </nav>
       <div className="mt-4 flex flex-col gap-1 border-t border-divider pt-4">
-        <button type="button" onClick={togglePrivacy} aria-pressed={ui.privacy} className="flex min-h-[40px] items-center gap-3 rounded-full px-3.5 text-[14px] text-mute hover:bg-surface hover:text-ink">
+        <button type="button" onClick={togglePrivacy} aria-pressed={ui.privacy} aria-keyshortcuts="P" className={sideItem}>
           {ui.privacy ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
           Ocultar montos
           <span className="kbd ml-auto" aria-hidden="true">
             P
           </span>
         </button>
+        {d && dk.install === 'available' ? (
+          <button type="button" onClick={() => void installDesktop(d, () => dk.setInstall('installed'))} className={sideItem}>
+            <MonitorDown size={18} aria-hidden="true" /> Instalar como app
+          </button>
+        ) : d?.install.open && dk.install === 'installed' && !dk.inApp ? (
+          <button type="button" onClick={() => void d.install.open?.()} className={sideItem}>
+            <AppWindow size={18} aria-hidden="true" /> Abrir en su ventana
+          </button>
+        ) : null}
         {pin ? (
-          <button
-            type="button"
-            onClick={() => lockNow()}
-            className="flex min-h-[40px] items-center gap-3 rounded-full px-3.5 text-[14px] text-mute hover:bg-surface hover:text-ink"
-          >
+          <button type="button" onClick={() => lockNow()} className={sideItem}>
             <LockKeyhole size={18} aria-hidden="true" /> Bloquear
           </button>
         ) : null}
@@ -169,6 +204,7 @@ function Sidebar({ route }: { route: Route }) {
 
 function TopBar() {
   const ui = useUI()
+  const { full, canFull } = useWindowOptions()
   return (
     <header className="sticky top-0 z-30 border-b border-divider bg-canvas/85 pt-[env(safe-area-inset-top)] backdrop-blur-xl lg:hidden">
       <div className="flex h-14 items-center gap-1 px-2">
@@ -182,6 +218,11 @@ function TopBar() {
           <button type="button" className="icon-btn" onClick={togglePrivacy} aria-pressed={ui.privacy} aria-label="Ocultar montos">
             {ui.privacy ? <EyeOff size={21} aria-hidden="true" /> : <Eye size={21} aria-hidden="true" />}
           </button>
+          {canFull ? (
+            <button type="button" className="icon-btn" onClick={() => void toggleFullscreen()} aria-pressed={full} aria-label="Pantalla completa">
+              {full ? <Minimize2 size={21} aria-hidden="true" /> : <Maximize2 size={21} aria-hidden="true" />}
+            </button>
+          ) : null}
           <button type="button" className="icon-btn" onClick={() => go('ajustes')} aria-label="Ajustes">
             <Settings size={21} aria-hidden="true" />
           </button>

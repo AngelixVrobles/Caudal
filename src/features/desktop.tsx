@@ -3,6 +3,7 @@ import { use, type Desktop, type PermissionState } from '../app/platform'
 import { useDerived } from '../app/state'
 import { useSettings } from '../data/store'
 import { fmtMoney } from '../lib/money'
+import { toast } from '../ui/toast'
 
 let desk: Desktop | null = null
 const deskReady = use<Desktop>('desktop').then((d) => {
@@ -70,6 +71,19 @@ export function useDesktop() {
     }
   }, [])
   return { d, inApp: !!d?.app, install, setInstall, perm, setPerm }
+}
+
+/** Asks the Claude desktop app to install Caudal as its own app, with its own window and no Claude bar. */
+export async function installDesktop(d: Desktop, onInstalled: () => void) {
+  try {
+    const r = await d.install.request()
+    if (r === 'installed') {
+      onInstalled()
+      toast('Caudal quedó instalada en tu computadora')
+    } else if (r === 'failed') toast('No se pudo instalar. Intenta de nuevo.', { tone: 'error' })
+  } catch {
+    toast('No se pudo instalar. Intenta de nuevo.', { tone: 'error' })
+  }
 }
 
 /** Inside the installed app: icon, Dock badge, menu bar total and bill reminders. */
