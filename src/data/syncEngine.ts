@@ -158,8 +158,8 @@ export async function available(): Promise<SyncAvailability> {
   if (isOffline()) return 'offline'
   try {
     const res = await fetch(endpoint(), { cache: 'no-store' })
-    const body = (await res.json().catch(() => null)) as { ok?: boolean; configured?: boolean; error?: string } | null
-    if (res.ok && body?.ok) return body.configured ? 'yes' : 'no_db'
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; configured?: boolean; partial?: boolean; error?: string } | null
+    if (res.ok && body?.ok) return body.configured ? 'yes' : body.partial ? 'db_partial' : 'no_db'
     return 'no_server'
   } catch {
     return isOffline() ? 'offline' : 'no_server'
