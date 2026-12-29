@@ -335,7 +335,7 @@ function CardPanel({ g, loud }: { g: CardGroup; loud: boolean }) {
           ) : null}
           {noDates ? (
             <div className="rounded-[16px] bg-raised p-4">
-              <p className="text-[15px]">{c.dueDay ? 'Dinos qué día corta, y separamos lo que ya toca pagar de lo que compraste después.' : 'Dinos qué día corta y hasta cuándo se paga, y te avisamos antes de que venza.'}</p>
+              <p className="text-[15px]">{c.dueDay ? 'Dinos qué día corta, y separamos lo que ya toca pagar de lo que compraste después.' : 'Dinos qué día corta y hasta cuándo se paga, y te avisamos en Inicio antes de que venza.'}</p>
               <button type="button" className="btn btn-soft btn-sm mt-3 bg-surface" onClick={() => edit(a)}>
                 Poner {c.dueDay ? 'el día de corte' : 'las fechas'}
               </button>
@@ -475,7 +475,7 @@ export function Tarjetas() {
       <div>
         <PageHead title="Tarjetas" sub="Cuánto pagar, hasta cuándo y cómo no dar intereses." />
         <div className="card">
-          <Empty icon="CreditCard" title="Agrega tu primera tarjeta de crédito" body="Con el día de corte y el último día para pagar, Caudal te dice cuánto pagar para no generar intereses y te avisa antes de que venza.">
+          <Empty icon="CreditCard" title="Agrega tu primera tarjeta de crédito" body="Con el día de corte y el último día para pagar, Caudal te dice cuánto pagar para no generar intereses y te avisa en Inicio antes de que venza.">
             {addButton('btn-primary')}
           </Empty>
           <div className="border-t border-divider pt-6">

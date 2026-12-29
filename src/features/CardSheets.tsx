@@ -50,7 +50,7 @@ function DatesLine({ cut, due }: { cut: number | null; due: number | null }) {
   const { ctx, today } = useDerived()
   const loc = ctx.s.locale
   if (!cut || !due)
-    return <p className="hint">{cut || due ? 'Falta el otro día.' : 'Los dos salen en tu estado de cuenta. Con ellos te avisamos a tiempo y te decimos cuánto pagar para no generar intereses.'}</p>
+    return <p className="hint">{cut || due ? 'Falta el otro día.' : 'Los dos salen en tu estado de cuenta. Con ellos te avisamos en Inicio y te decimos cuánto pagar para no generar intereses.'}</p>
   const last = prevDay(today, cut)
   const until = dueAfter(last, due)
   const days = diffDays(until, last)
