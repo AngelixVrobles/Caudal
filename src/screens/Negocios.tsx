@@ -9,7 +9,8 @@ import { Columns, Legend } from '../charts/charts'
 import { fmtMonth, fmtPeriod, shiftPeriod, type Period } from '../lib/dates'
 import { norm } from '../lib/text'
 import { cashflow, summarize, type BizTotals, type FlowPoint } from '../engine/finance'
-import { leftOf } from '../engine/owed'
+import { feeMonth } from '../engine/clients'
+import { isOwed, leftOf } from '../engine/owed'
 
 const NONE: BizTotals = { income: 0, expense: 0, byCat: new Map() }
 
@@ -25,7 +26,7 @@ function catsOf(b: Business, cats: Category[], t: BizTotals, archived: boolean):
 
 function BusinessCard({ b, p, flow, prev }: { b: Business; p: Period; flow: FlowPoint[]; prev: BizTotals }) {
   const data = useData()
-  const { ctx } = useDerived()
+  const { ctx, today } = useDerived()
   const money = useMoney()
   const loc = ctx.s.locale
   const [table, setTable] = useState(false)
@@ -39,9 +40,11 @@ function BusinessCard({ b, p, flow, prev }: { b: Business; p: Period; flow: Flow
   const series = flow.map((f) => ({ f, t: f.biz.get(b.id) ?? NONE }))
   // Sold on credit and not paid yet: it shows up as income only when it comes in.
   const mine = new Set(cats.map((c) => c.id))
-  const pending = data.receivables.filter((r) => r.kind === 'sale' && r.categoryId && mine.has(r.categoryId) && leftOf(r) > 0)
+  const pending = data.receivables.filter((r) => r.kind === 'sale' && r.categoryId && mine.has(r.categoryId) && isOwed(r, today))
   const owed = pending.reduce((s, r) => s + leftOf(r), 0)
   const who = new Set(pending.map((r) => norm(r.person)))
+  // The clients whose fees come in here, this month.
+  const fees = feeMonth({ clients: data.clients.filter((c) => c.categoryId && mine.has(c.categoryId)), receivables: data.receivables }, ctx.s, today, today)
   // The categories made with the business carry its name: here they are just its income and its costs.
   const label = (c: Category) => (norm(c.name) === norm(b.name) ? (c.kind === 'income' ? 'Ingresos' : 'Gastos') : c.name)
   return (
@@ -67,6 +70,11 @@ function BusinessCard({ b, p, flow, prev }: { b: Business; p: Period; flow: Flow
       {owed ? (
         <button type="button" className="link mt-1 self-start text-sm" onClick={() => go('medeben')}>
           Por cobrar: <Money cents={owed} decimals="never" /> de {who.size === 1 ? pending[0].person : `${who.size} personas`}
+        </button>
+      ) : null}
+      {fees.count ? (
+        <button type="button" className="link mt-1 self-start text-sm" onClick={() => go('mensualidades')}>
+          Mensualidades de este mes: {fees.paid} de {fees.count} pagadas
         </button>
       ) : null}
 

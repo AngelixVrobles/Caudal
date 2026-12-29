@@ -180,13 +180,13 @@ function RateRow({ code, s, save, used }: { code: string; s: Settings; save: (p:
 function Rates({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }) {
   const data = useData()
   const fid = useId()
-  const used = new Set(data.accounts.filter((a) => a.currency !== s.baseCurrency).map((a) => a.currency))
+  const used = new Set([...data.accounts, ...data.clients].flatMap((x) => (x.currency && x.currency !== s.baseCurrency ? [x.currency] : [])))
   const codes = [...new Set([...used, ...Object.keys(s.rates)])].filter((c) => c !== s.baseCurrency).sort()
   const free = CURRENCIES.filter((c) => c.code !== s.baseCurrency && !codes.includes(c.code))
   return (
     <div className="border-t border-divider pt-4">
       <div className="font-medium">Tipos de cambio</div>
-      <p className="mt-0.5 text-[13px] text-mute">Para sumar cuentas en otras monedas. Actualízalos cuando quieras; no se consultan solos.</p>
+      <p className="mt-0.5 text-[13px] text-mute">Para sumar cuentas y mensualidades en otras monedas. Actualízalos cuando quieras; no se consultan solos.</p>
       {codes.length ? (
         <ul className="mt-3 max-w-[420px]">
           {codes.map((c) => (
@@ -1028,7 +1028,7 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
               onClick={() =>
                 ask({
                   title: 'Borrar los datos de ejemplo',
-                  body: `Se borran las cuentas, movimientos, metas, el negocio y las deudas de ejemplo, y empiezas a configurar Caudal con tus datos reales.${alsoThere}`,
+                  body: `Se borran las cuentas, movimientos, metas, clientes, el negocio y las deudas de ejemplo, y empiezas a configurar Caudal con tus datos reales.${alsoThere}`,
                   label: 'Borrar y empezar',
                   danger: true,
                   run: () => void store.wipe().then(() => toast('Listo. Empecemos con tus datos.')),

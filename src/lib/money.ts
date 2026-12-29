@@ -69,6 +69,8 @@ export interface FmtOpts {
   decimals?: 'auto' | 'always' | 'never'
   sign?: boolean
   compact?: boolean
+  /** Without the currency, where a heading already says it. */
+  bare?: boolean
 }
 
 export function fmtMoney(cents: number, currency: string, locale: string, o: FmtOpts = {}): string {
@@ -78,10 +80,9 @@ export function fmtMoney(cents: number, currency: string, locale: string, o: Fmt
   const whole = Math.round(value) === value
   const showDec = dec > 0 && (mode === 'always' || (mode === 'auto' && !whole))
   const opts: Intl.NumberFormatOptions = o.compact
-    ? { style: 'currency', currency, notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits: 1 }
+    ? { ...(o.bare ? {} : { style: 'currency', currency }), notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits: 1 }
     : {
-        style: 'currency',
-        currency,
+        ...(o.bare ? {} : { style: 'currency', currency }),
         minimumFractionDigits: showDec ? dec : 0,
         maximumFractionDigits: showDec ? dec : 0,
       }

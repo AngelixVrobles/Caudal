@@ -2,8 +2,10 @@ import { useId, type ReactNode } from 'react'
 import { Check, ChevronDown, CircleCheck, TriangleAlert } from 'lucide-react'
 import type { AppData, Settings } from '../data/types'
 import { isDebtType } from '../data/defaults'
+import { feesPaid } from '../engine/clients'
+import { withClients } from '../engine/parse'
 import { isUnpaid, lacksRate, moveTo, turnInto, whatIs, type Effect, type Entry, type What } from '../engine/entries'
-import { knownPeople } from '../engine/owed'
+import { isOwed, knownPeople, samePerson } from '../engine/owed'
 import { diffDays, fmtOn, fmtRelDay, type ISODate } from '../lib/dates'
 import { currencyWord } from '../lib/money'
 import { useAmountText } from '../ui/Field'
@@ -73,7 +75,10 @@ export function DraftCard({ d, data, s, today, multi, effect, onEdit, onOpen }: 
   const amount = useAmountText(d.amount, cur, (c) => onEdit({ amount: c && Math.abs(c), how: undefined, said: undefined, noRate: undefined, toAmount: undefined }))
   const accounts = data.accounts.filter((a) => !a.archived)
   const from = owed ? accounts.filter((a) => !isDebtType(a.type)) : accounts
-  const paying = !owed && d.type === 'income' && !!d.from
+  const payer = !owed && d.type === 'income' ? d.from : undefined
+  // A client who owes nothing and pays something that is not their fee: income like any other.
+  const extra = !!payer && !!effect && !!d.amount && !effect.before && !effect.fees.length
+  const paying = !!payer && !extra
   const onCard = !owed && d.type === 'expense' && accountOf(d.accountId)?.type === 'credit'
   const unpaid = isUnpaid(data, d)
   const noRate = lacksRate(data, s, d)
@@ -105,7 +110,19 @@ export function DraftCard({ d, data, s, today, multi, effect, onEdit, onOpen }: 
             : ''
 
   let note = ''
-  if (effect && d.amount && paying && !noRate) {
+  if (extra) {
+    note = `${d.from} está al día: esto entra como un ingreso más.`
+  } else if (effect?.fees.length && d.amount && paying && !noRate) {
+    const said = feesPaid(effect.fees)
+    note =
+      effect.over > 0
+        ? `${said} y queda al día. Los otros ${money(effect.over)} entran como ingreso.`
+        : effect.after > 0
+          ? `${said}. A ${d.from} le quedan ${money(effect.after)} por pagar.`
+          : effect.before > 0
+            ? `${said} y queda al día.`
+            : `${said}, por adelantado.`
+  } else if (effect && d.amount && paying && !noRate) {
     note =
       effect.over > 0
         ? `${d.from} queda al día. Te debía ${money(effect.before)}: los otros ${money(effect.over)} entran como ingreso.`
@@ -154,7 +171,7 @@ export function DraftCard({ d, data, s, today, multi, effect, onEdit, onOpen }: 
                 maxLength={40}
               />
               <datalist id={`${fid}-people`}>
-                {knownPeople(data.receivables).map((p) => (
+                {withClients(knownPeople(data.receivables), data.clients).map((p) => (
                   <option key={p} value={p} />
                 ))}
               </datalist>
@@ -241,9 +258,9 @@ export function DraftCard({ d, data, s, today, multi, effect, onEdit, onOpen }: 
         ) : null}
         <DateChip label="Fecha" value={d.date} text={fmtRelDay(d.date, s.locale, today)} max={owed ? today : undefined} onChange={(v) => v && onEdit({ date: v })} />
         {owed ? <DateChip label="Cuándo paga" value={owed.due ?? ''} text={owed.due ? `Paga ${fmtOn(owed.due, s.locale, today)}` : '¿Cuándo paga?'} min={d.date} onChange={(v) => onEdit({ owed: { ...owed, due: v || undefined } })} /> : null}
-        {d.payer && d.type === 'income' && !owed ? (
+        {d.payer && d.type === 'income' && !owed && !extra ? (
           <button type="button" className="chip" aria-pressed={paying} onClick={() => onEdit({ from: paying ? undefined : d.payer })}>
-            {paying ? <Check size={15} aria-hidden="true" /> : null} Descontar de lo que te debe
+            {paying ? <Check size={15} aria-hidden="true" /> : null} {data.receivables.some((r) => samePerson(r.person, d.payer ?? '') && isOwed(r, today)) ? 'Descontar de lo que te debe' : 'Es su mensualidad'}
           </button>
         ) : null}
         {unpaid ? (

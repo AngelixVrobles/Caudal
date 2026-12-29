@@ -8,9 +8,10 @@ import { Empty, PageHead, SectionHead, Stat, Tile } from '../ui/bits'
 import { Segmented } from '../ui/Field'
 import { toast } from '../ui/toast'
 import { FREQ_SHORT } from '../data/defaults'
-import { diffDays, fmtDay, fmtOn, fmtRelDay } from '../lib/dates'
+import { diffDays, fmtDay, fmtOn, fmtRelDay, parseISO } from '../lib/dates'
 import { fmtPct } from '../lib/money'
 import { recurringBase, recurringCurrency } from '../engine/finance'
+import { feeCandidates, isFeeFreq } from '../engine/clients'
 import { monthlyEquivalent, perYear, priceChanges, recurringFromDetected, type Detected } from '../engine/recurring'
 import { DueCard } from './Inicio'
 
@@ -73,6 +74,11 @@ function DetectedCard({ items }: { items: Detected[] }) {
     store.upsert('recurring', r)
     toast(`${r.name} agregado`, { action: { label: 'Deshacer', run: () => store.remove('recurring', r.id) } })
   }
+  const asClient = (d: Detected) => {
+    if (!isFeeFreq(d.freq)) return
+    const currency = ctx.acc.get(d.accountId)?.currency
+    openSheet({ kind: 'client', draft: { name: d.name, amount: d.amount, freq: d.freq, day: parseISO(d.next).getDate(), since: d.next, ...(d.categoryId ? { categoryId: d.categoryId } : {}), ...(currency && currency !== ctx.s.baseCurrency ? { currency } : {}) } })
+  }
   return (
     <section className="card" aria-labelledby="det-t">
       <SectionHead id="det-t" title="Encontramos movimientos que se repiten" />
@@ -91,6 +97,11 @@ function DetectedCard({ items }: { items: Detected[] }) {
               <button type="button" className="btn btn-ghost btn-sm" aria-label={`Ignorar ${d.name}`} onClick={() => ignore(d)}>
                 Ignorar
               </button>
+              {d.type === 'income' && isFeeFreq(d.freq) ? (
+                <button type="button" className="btn btn-ghost btn-sm" aria-label={`${d.name} es un cliente que paga mensualidad`} onClick={() => asClient(d)}>
+                  Es un cliente
+                </button>
+              ) : null}
               <button type="button" className="btn btn-soft btn-sm" aria-label={`Agregar ${d.name}`} onClick={() => add(d)}>
                 Agregar
               </button>
@@ -123,6 +134,7 @@ export function Recurrentes() {
   const trials = subs.filter((r) => r.trialEnds && r.trialEnds >= today && diffDays(r.trialEnds, today) <= 7)
   const dismissed = s.dismissed ?? {}
   const det = detected.filter((d) => !dismissed[`detect:${d.key}`])
+  const clients = feeCandidates(data).length
   const list = data.recurring
     .filter((r) => (tab === 'subs' ? r.type === 'expense' && r.subscription : tab === 'bills' ? r.type === 'expense' && !r.subscription : tab === 'income' ? r.type === 'income' : true))
     .sort((a, b) => Number(b.active) - Number(a.active) || (a.nextDate < b.nextDate ? -1 : 1))
@@ -220,6 +232,15 @@ export function Recurrentes() {
               </button>
             </Empty>
           )}
+          {clients && (tab === 'all' || tab === 'income') ? (
+            <p className="mt-3 border-t border-divider pt-4 text-sm text-mute">
+              ¿Alguno de tus ingresos fijos es un cliente que te paga cada mes?{' '}
+              <button type="button" className="link" onClick={() => openSheet({ kind: 'feesImport' })}>
+                Llévalo a Mensualidades
+              </button>{' '}
+              y verás quién pagó y quién falta.
+            </p>
+          ) : null}
         </section>
       </div>
     </div>

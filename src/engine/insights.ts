@@ -2,6 +2,7 @@ import type { Ctx, Summary, BudgetLine, Forecast, Worth, SafeToSpend } from './f
 import { averages, bizOf, goalMonthly, goalSaved, recurringBase, toBase } from './finance'
 import { cardGroups, interestAhead, type CardState } from './cards'
 import { detectRecurring, perYear, priceChanges, upcoming, type Detected } from './recurring'
+import { isFee } from './clients'
 import { debtors, dueOf, leftOf } from './owed'
 import { addDays, diffDays, fmtDay, fmtOn, type ISODate } from '../lib/dates'
 import { merchantKey } from '../lib/text'
@@ -239,8 +240,9 @@ export function buildInsights(
       })
   }
 
-  // Someone said they would pay you by now, or today.
-  const owing = debtors(ctx.data.receivables, today)
+  // Someone said they would pay you by now, or today. The clients' months have their own card.
+  const fee = isFee(ctx.data.clients)
+  const owing = debtors(ctx.data.receivables.filter((r) => !fee(r)), today)
   const late = owing.filter((d) => d.overdue > 0)
   const dueToday = owing.filter((d) => d.items.some((r) => dueOf(r, today).state === 'today'))
   if (late.length) {

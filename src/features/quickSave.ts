@@ -1,6 +1,8 @@
 import type { AppData, Settings, TxSource } from '../data/types'
 import { store } from '../data/store'
+import { feeWords } from '../engine/clients'
 import { planEntries, type Entry, type Plan } from '../engine/entries'
+import { isOpen } from '../engine/owed'
 import type { ISODate } from '../lib/dates'
 import { fmtMoney } from '../lib/money'
 import { toast } from '../ui/toast'
@@ -10,7 +12,11 @@ function said(plan: Plan, n: number, money: (cents: number) => string): string {
   const [debt] = plan.made
   if (debt) return `Anotado: ${debt.person} te debe ${money(debt.amount)}`
   const [pay] = plan.paid
-  if (pay) return pay.left > 0 ? `Pago anotado. A ${pay.person} le quedan ${money(pay.left)} por pagar` : `¡Listo! ${pay.person} ya te pagó todo`
+  if (pay) {
+    const months = feeWords(pay.fees.filter((r) => !isOpen(r)))
+    if (pay.left > 0) return `${months ? `${pay.person} pagó ${months}. Le` : `Pago anotado. A ${pay.person} le`} quedan ${money(pay.left)} por pagar`
+    return months ? `¡Listo! ${pay.person} pagó ${months}` : `¡Listo! ${pay.person} ya te pagó todo`
+  }
   return 'Movimiento guardado'
 }
 

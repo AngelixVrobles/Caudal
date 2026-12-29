@@ -4,7 +4,8 @@ import { isDebtType } from '../data/defaults'
 import type { ISODate } from '../lib/dates'
 import { convert, exchange, fmtMoney } from '../lib/money'
 import { norm, uid } from '../lib/text'
-import { knownPeople, leftOf, loanTx, payDebts, samePerson, unpriced } from './owed'
+import { payPerson } from './clients'
+import { isOwed, knownPeople, leftOf, loanTx, samePerson, undoOf, unpriced } from './owed'
 import { debtorIn, defaultAccount, draftTx, guessCategory, type Parsed } from './parse'
 
 export type Entry = Pick<
@@ -75,7 +76,7 @@ export function turnInto(data: AppData, s: Settings, today: ISODate, e: Entry, w
 
   if (what === 'sale' || what === 'loan') {
     // "Juan 5000": a word that is nothing you buy or sell is who owes it.
-    const someone = e.owed?.person || e.from || debtorIn(name, data.receivables) || knownPeople(data.receivables).find((p) => samePerson(p, name))
+    const someone = e.owed?.person || e.from || debtorIn(name, data) || knownPeople(data.receivables).find((p) => samePerson(p, name))
     const person = someone || (name && !guess('expense') && !guess('income') ? name : '')
     const accountId = what === 'loan' ? (own ?? defaultAccount({ ...data, accounts: live.filter((a) => !isDebtType(a.type)) }, today, 'expense')) : undefined
     return {
@@ -95,7 +96,7 @@ export function turnInto(data: AppData, s: Settings, today: ISODate, e: Entry, w
     type: what,
     payee: name,
     accountId,
-    ...(what === 'income' ? { categoryId: incomeCategory(), from: debtorIn(name, data.receivables) } : {}),
+    ...(what === 'income' ? { categoryId: incomeCategory(), from: debtorIn(name, data) } : {}),
     ...(what === 'expense' ? { categoryId: guess('expense') } : {}),
     // On a card, what is not a purchase is a payment to it.
     ...(what === 'transfer' && at && !own ? { toAccountId: at.id } : {}),
@@ -110,20 +111,38 @@ export interface Effect {
   after: number
   /** Paid on top of what they owed. */
   over: number
+  /** The charges of a client it pays, as it leaves them. */
+  fees: Receivable[]
+}
+
+const owedBy = (rs: Iterable<Receivable>, person: string, today: ISODate) => {
+  let n = 0
+  for (const r of rs) if (samePerson(r.person, person) && isOwed(r, today)) n += leftOf(r)
+  return n
 }
 
 /** For each entry about someone's debt, where it leaves them. Two in one line about the same person go one after the other. */
-export function effects(data: AppData, s: Settings, entries: (Entry & { include?: boolean })[]): (Effect | undefined)[] {
-  const left = new Map<string, number>()
+export function effects(data: AppData, s: Settings, today: ISODate, entries: (Entry & { include?: boolean })[]): (Effect | undefined)[] {
+  let rs = new Map(data.receivables.map((r) => [r.id, r]))
+  /** What the line itself says they owe, on top of what was written down. */
+  const more = new Map<string, number>()
   return entries.map((e) => {
-    const key = norm(e.owed?.person ?? (e.type === 'income' ? e.from : '') ?? '')
+    const person = e.owed?.person ?? (e.type === 'income' ? e.from : '') ?? ''
+    const key = norm(person)
     if (!key) return undefined
-    const before = left.get(key) ?? data.receivables.reduce((n, r) => (norm(r.person) === key ? n + leftOf(r) : n), 0)
-    const currency = e.owed ? s.baseCurrency : (data.accounts.find((a) => a.id === e.accountId)?.currency ?? s.baseCurrency)
-    const v = convert(e.amount ?? 0, currency, s.baseCurrency, s.rates)
-    const after = e.owed ? before + v : Math.max(0, before - v)
-    if (e.include !== false) left.set(key, after)
-    return { before, after, over: e.owed ? 0 : Math.max(0, v - before) }
+    const before = owedBy(rs.values(), person, today) + (more.get(key) ?? 0)
+    if (e.owed || !e.amount || !e.accountId) {
+      const after = before + (e.owed ? (e.amount ?? 0) : 0)
+      if (e.owed && e.include !== false) more.set(key, (more.get(key) ?? 0) + (e.amount ?? 0))
+      return { before, after, over: 0, fees: [] }
+    }
+    const paid = payPerson(data, s, [...rs.values()], { person, amount: e.amount, accountId: e.accountId, date: e.date }, today)
+    const next = new Map(rs)
+    for (const r of paid.debts) next.set(r.id, r)
+    const after = owedBy(next.values(), person, today) + (more.get(key) ?? 0)
+    if (e.include !== false) rs = next
+    const currency = data.accounts.find((a) => a.id === e.accountId)?.currency ?? s.baseCurrency
+    return { before, after, over: convert(paid.rest, currency, s.baseCurrency, s.rates), fees: paid.debts.filter((r) => r.clientId) }
   })
 }
 
@@ -141,15 +160,15 @@ export interface Plan {
   undo: Batch
   /** Debts written down. */
   made: Receivable[]
-  /** Who paid, and what they still owe you. */
-  paid: { person: string; left: number }[]
+  /** Who paid, what they still owe you, and the charges it paid, from a client. */
+  paid: { person: string; left: number; fees: Receivable[] }[]
 }
 
 /** All that a set of entries changes at once, and how to take it back. */
 export function planEntries(data: AppData, s: Settings, today: ISODate, entries: Entry[], source: TxSource, now = Date.now()): Plan {
   const txs: Tx[] = []
   const made: Receivable[] = []
-  const payers = new Map<string, string>()
+  const payers = new Map<string, { person: string; fees: Receivable[] }>()
   // Two payments of the same person in one go: the second one finds what the first one left.
   const rs = new Map(data.receivables.map((r) => [r.id, r]))
   const changed = new Set<string>()
@@ -187,29 +206,24 @@ export function planEntries(data: AppData, s: Settings, today: ISODate, entries:
       txs.push(t)
       return
     }
-    const pay = payDebts(data, s, [...rs.values()], { person: e.from, amount: t.amount, accountId: t.accountId, date: t.date }, today, by)
+    const pay = payPerson(data, s, [...rs.values()], { person: e.from, amount: t.amount, accountId: t.accountId, date: t.date }, today, by)
     for (const r of pay.debts) {
       rs.set(r.id, r)
       changed.add(r.id)
     }
     txs.push(...pay.txs.map((x) => (t.tags ? { ...x, tags: t.tags } : x)))
     if (pay.rest > 0) txs.push({ ...t, amount: pay.rest })
-    if (pay.debts.length) payers.set(norm(e.from), e.from)
+    if (pay.debts.length) payers.set(norm(e.from), { person: e.from, fees: [...(payers.get(norm(e.from))?.fees ?? []), ...pay.debts.filter((r) => r.clientId)] })
   })
 
-  const before = new Map(data.receivables.map((r) => [r.id, r]))
   const list = (item: Receivable) => ({ kind: 'receivables' as const, item })
-  const undone = [...changed].map((id) => {
-    const old = before.get(id)!
-    const had = new Set(old.payments.map((p) => p.id))
-    // Undone after it reached another device, a payment must not come back from there.
-    return list({ ...old, dropped: [...(old.dropped ?? []), ...rs.get(id)!.payments.filter((p) => !had.has(p.id)).map((p) => p.id)] })
-  })
+  const after = [...changed].map((id) => rs.get(id)!)
+  const undone = undoOf(data.receivables, after)
   const all = [...rs.values(), ...made]
   return {
-    save: { txs, lists: [...[...changed].map((id) => list(rs.get(id)!)), ...made.map(list)] },
-    undo: { removeTxs: txs, lists: undone, removes: made.map((r) => ({ kind: 'receivables' as const, id: r.id })) },
+    save: { txs, lists: [...after, ...made].map(list) },
+    undo: { removeTxs: txs, lists: undone.lists, removes: [...undone.removes, ...made.map((r) => ({ kind: 'receivables' as const, id: r.id }))] },
     made,
-    paid: [...payers.values()].map((person) => ({ person, left: all.reduce((n, r) => (samePerson(r.person, person) ? n + leftOf(r) : n), 0) })),
+    paid: [...payers.values()].map((p) => ({ ...p, left: owedBy(all, p.person, today) })),
   }
 }

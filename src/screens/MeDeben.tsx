@@ -6,6 +6,7 @@ import { openSheet, useDerived } from '../app/state'
 import { Money } from '../ui/Money'
 import { Avatar, Empty, Meter, PageHead, Stat } from '../ui/bits'
 import { capitalize, fmtDay } from '../lib/dates'
+import { isFee } from '../engine/clients'
 import { debtors, dueOf, isOpen, leftOf, paidOf, type Debtor } from '../engine/owed'
 
 /** "Venció hace 3 días", "Vence hoy", "Vence el 20 dic.". */
@@ -86,7 +87,7 @@ function DebtorCard({ d }: { d: Debtor }) {
         })}
       </ul>
       <div className="mt-auto pt-3">
-        <button type="button" className="btn btn-ghost btn-sm -ml-2" onClick={() => openSheet({ kind: 'owedNote', person: d.person })}>
+        <button type="button" className="btn btn-ghost btn-sm -ml-2" onClick={() => openSheet({ kind: 'owedNote', person: d.person, clientId: d.items.find((r) => r.clientId)?.clientId })}>
           <BellRing size={16} aria-hidden="true" /> Recordarle
         </button>
       </div>
@@ -128,7 +129,9 @@ export function MeDeben() {
   const overdue = list.reduce((s, d) => s + d.overdue, 0)
   let collected = 0
   for (const r of data.receivables) for (const p of r.payments) if (p.date >= ctx.period.start && p.date <= ctx.period.end) collected += p.amount
-  const closed = data.receivables.filter((r) => !isOpen(r))
+  // The clients' months already paid are in Mensualidades.
+  const fee = isFee(data.clients)
+  const closed = data.receivables.filter((r) => !isOpen(r) && !fee(r))
   const add = () => openSheet({ kind: 'owed' })
 
   return (

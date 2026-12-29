@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { Copy, Share2, Trash2 } from 'lucide-react'
+import { Copy, MessageCircle, Share2, Trash2 } from 'lucide-react'
 import type { AppData, Receivable, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { useDerived } from '../app/state'
@@ -11,10 +11,12 @@ import { Money, useMoney } from '../ui/Money'
 import { focusError } from '../ui/focus'
 import { toast } from '../ui/toast'
 import { addDays, addMonths, fmtDay, type ISODate } from '../lib/dates'
-import { norm, uid } from '../lib/text'
+import { waLink } from '../lib/phone'
+import { greetName, lowerFirst, norm, uid } from '../lib/text'
+import { clientsNamed, comingFees, feeName, leftIn } from '../engine/clients'
 import { defaultAccount, guessCategory } from '../engine/parse'
 import type { Ends } from './forms'
-import { debtors, knownPeople, leftOf, loanBackPayee, loanTx, paidOf, paymentTx, unpriced } from '../engine/owed'
+import { debtors, knownPeople, leftOf, loanBackPayee, loanTx, paidOf, paymentTx, samePerson, unpriced } from '../engine/owed'
 
 type Kind = Receivable['kind']
 
@@ -343,30 +345,68 @@ export function OwedPaySheet({ owed, onClose, onDone }: { owed: Receivable } & E
 
 // --- a reminder ------------------------------------------------------------------------------------
 
-export function OwedNoteSheet({ person, onClose }: { person: string; onClose: () => void }) {
+/** What someone owes, ready to send. From a client with nothing pending, the charge that comes next. */
+export function OwedNoteSheet({ person, clientId, onClose }: { person: string; clientId?: string; onClose: () => void }) {
   const data = useData()
   const { ctx, today } = useDerived()
+  const s = ctx.s
   const money = useMoney()
   const fid = useId()
-  const d = debtors(data.receivables, today).find((x) => norm(x.person) === norm(person))
-  const first = person.trim().split(' ')[0]
-  const when = (due?: string) => (!due ? '' : due < today ? ` (era para el ${fmtDay(due, ctx.s.locale)})` : due === today ? ' (para hoy)' : ` (para el ${fmtDay(due, ctx.s.locale)})`)
-  const lines = (d?.items ?? []).map((r) => `- ${r.concept || (r.kind === 'loan' ? 'Préstamo' : 'Pendiente')}: ${money(leftOf(r))}${when(r.due)}`)
-  const initial = d
-    ? `Hola, ${first}. Te escribo para recordarte lo pendiente:\n${lines.join('\n')}${(d.items.length ?? 0) > 1 ? `\nEn total: ${money(d.left)}.` : ''}\n¡Gracias!`
-    : ''
-  const [text, setText] = useState(initial)
+  const c = data.clients.find((x) => x.id === clientId) ?? clientsNamed(data.clients, person)[0]
+  const owed = debtors(data.receivables, today).find((x) => samePerson(x.person, person))?.items ?? []
+  const items = owed.length || !c ? owed : comingFees(c, data.receivables, s, today, 1)
+  const [info, setInfo] = useState(s.payInfo ?? '')
+  // Null while the message is the one written here; once changed by hand, it is theirs.
+  const [own, setOwn] = useState<string | null>(null)
+  const on = (d: ISODate) => fmtDay(d, s.locale)
+  const when = (due: string | undefined) => (!due ? '' : due < today ? ` (era para el ${on(due)})` : due === today ? ' (para hoy)' : ` (para el ${on(due)})`)
+  // Each one in the money it was agreed in.
+  const costs = items.map((r) => {
+    const currency = r.fee?.currency ?? s.baseCurrency
+    return { r, currency, cents: leftIn(r, currency, s) }
+  })
+  const sums = new Map<string, number>()
+  for (const x of costs) sums.set(x.currency, (sums.get(x.currency) ?? 0) + x.cents)
+  const compose = (where: string) => {
+    if (!items.length) return ''
+    const first = greetName(person)
+    const [one] = costs
+    const what =
+      costs.length === 1 && one.r.clientId
+        ? `Hola, ${first}. Te recuerdo la ${lowerFirst(feeName(one.r))}${one.r.concept.includes(' · ') ? ` (${one.r.concept.split(' · ').slice(1).join(' · ')})` : ''}: ${money(one.cents, { currency: one.currency })}${when(one.r.due)}.`
+        : `Hola, ${first}. Te escribo para recordarte lo pendiente:\n${costs.map(({ r, cents, currency }) => `- ${r.concept || (r.kind === 'loan' ? 'Préstamo' : 'Pendiente')}: ${money(cents, { currency })}${when(r.due)}`).join('\n')}${
+            costs.length > 1 ? `\nEn total: ${[...sums].map(([currency, v]) => money(v, { currency })).join(' y ')}.` : ''
+          }`
+    return `${what}${where.trim() ? `\n\nPuedes pagar en:\n${where.trim()}` : ''}\n\n¡Gracias!`
+  }
+  const text = own ?? compose(info)
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
+  const editInfo = (v: string) => {
+    // Their own wording stays: only the details inside it change.
+    if (own !== null && info.trim() && own.includes(info.trim())) setOwn(own.replace(info.trim(), v.trim()))
+    setInfo(v)
+  }
+  /** Where to pay is kept for the next one. */
+  const keep = () => {
+    const v = info.trim().slice(0, 300)
+    if (v === (s.payInfo ?? '')) return
+    const next = { ...s }
+    if (v) next.payInfo = v
+    else delete next.payInfo
+    store.saveSettings(next)
+  }
   const copy = async () => {
+    keep()
     try {
       await navigator.clipboard.writeText(text)
-      toast('Mensaje copiado: pégalo en WhatsApp o donde le escribas')
+      toast('Mensaje copiado: pégalo donde le escribas')
     } catch {
       toast('No se pudo copiar. Selecciona el texto y cópialo.', { tone: 'error' })
     }
   }
   const share = async () => {
+    keep()
     try {
       await navigator.share({ text })
     } catch (e) {
@@ -377,25 +417,36 @@ export function OwedNoteSheet({ person, onClose }: { person: string; onClose: ()
   return (
     <Sheet
       open
-      onClose={onClose}
+      onClose={() => {
+        keep()
+        onClose()
+      }}
       title="Recordatorio"
       subtitle={`Para ${person}`}
       footer={
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" className={canShare ? 'btn btn-soft' : 'btn btn-primary'} onClick={() => void copy()}>
-            <Copy size={16} aria-hidden="true" /> Copiar
-          </button>
+        <div className="flex items-center justify-end gap-2">
           {canShare ? (
-            <button type="button" className="btn btn-primary" onClick={() => void share()}>
-              <Share2 size={16} aria-hidden="true" /> Enviar
+            <button type="button" className="icon-btn" onClick={() => void share()} aria-label="Enviar por otra app">
+              <Share2 size={18} aria-hidden="true" />
             </button>
           ) : null}
+          <button type="button" className="btn btn-soft" onClick={() => void copy()}>
+            <Copy size={16} aria-hidden="true" /> Copiar
+          </button>
+          <a className="btn btn-primary" href={waLink(text, c?.phone, s.locale)} target="_blank" rel="noopener noreferrer" onClick={keep}>
+            <MessageCircle size={17} aria-hidden="true" /> WhatsApp
+          </a>
         </div>
       }
     >
-      <Field label="Mensaje" htmlFor={`${fid}-t`} hint="Puedes cambiarlo antes de enviarlo.">
-        <textarea id={`${fid}-t`} className="input min-h-[180px] resize-y py-3 leading-relaxed" value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} />
-      </Field>
+      <div className="flex flex-col gap-4">
+        <Field label="Mensaje" htmlFor={`${fid}-t`} hint={c?.phone ? 'Puedes cambiarlo. WhatsApp se abre con el mensaje escrito y tú lo envías.' : 'Puedes cambiarlo. En WhatsApp eliges a quién se lo mandas.'}>
+          <textarea id={`${fid}-t`} className="input min-h-[176px] resize-y py-3 leading-relaxed" value={text} onChange={(e) => setOwn(e.target.value)} maxLength={1000} />
+        </Field>
+        <Field label="Dónde te pueden pagar (opcional)" htmlFor={`${fid}-i`} hint="Se agrega al mensaje y queda guardado para los próximos.">
+          <textarea id={`${fid}-i`} className="input min-h-[76px] resize-y py-3 leading-relaxed" value={info} onChange={(e) => editInfo(e.target.value)} placeholder="Ej. Banreservas, cuenta de ahorros, número y a nombre de quién" maxLength={300} />
+        </Field>
+      </div>
     </Sheet>
   )
 }

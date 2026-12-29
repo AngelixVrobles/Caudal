@@ -97,6 +97,7 @@ export function Onboarding() {
         ...d.rules.map((item) => ({ kind: 'rules' as const, item })),
         ...d.businesses.map((item) => ({ kind: 'businesses' as const, item })),
         ...d.receivables.map((item) => ({ kind: 'receivables' as const, item })),
+        ...d.clients.map((item) => ({ kind: 'clients' as const, item })),
       ],
     })
   }

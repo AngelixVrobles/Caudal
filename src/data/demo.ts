@@ -1,7 +1,8 @@
 // Example data, created only when the person asks for it ("Probar con datos de ejemplo").
-import type { Account, Budget, Business, Category, Goal, Receivable, Recurring, Rule, Settings, Tx } from './types'
+import type { Account, Budget, Business, Category, Client, Goal, Receivable, Recurring, Rule, Settings, Tx } from './types'
 import { defaultCategories, PRICE_SCALE } from './defaults'
 import { addDays, addMonths, parseISO, toISO, type ISODate } from '../lib/dates'
+import { comingFees, withCharges } from '../engine/clients'
 import { nextAfter } from '../engine/recurring'
 
 function rng(seed: number) {
@@ -26,6 +27,7 @@ export interface DemoSet {
   categories: Category[]
   businesses: Business[]
   receivables: Receivable[]
+  clients: Client[]
 }
 
 export function buildDemo(base: Settings, today: ISODate): DemoSet {
@@ -203,6 +205,25 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
   at('luisOut', luisDate, () => add(luisDate, -m(8_000), 'adjust', 'demo-nomina', 'Préstamo a Luis'))
   at('luisBack', luisBack, () => add(luisBack, m(3_000), 'adjust', 'demo-nomina', 'Pago de Luis'))
   at('pedro', pedroPaid, () => add(pedroPaid, m(6_500), 'income', 'demo-nomina', 'Pedro', BIZ_IN, { note: 'Bizcocho de boda' }))
+
+  // Clients who pay for their website every month: one always on time, one two months behind, one who paid the next month
+  // already, and one who still owes part of the last.
+  const client = (id: string, name: string, concept: string, amount: number, day: number, from: number, extra: Partial<Client> = {}): Client => ({ id, name, concept, amount: m(amount), freq: 'monthly', day, since: addMonths(start, from, day), categoryId: 'negocio', active: true, createdAt: 0, ...extra })
+  const clients = [
+    client('demo-m-fe', 'Colmado La Fe', 'Página web', 2_500, 5, 0),
+    client('demo-m-bella', 'Salón Bella', 'Página web', 2_000, 15, 1),
+    client('demo-m-pena', 'Consultorio Peña', 'Citas en línea', 3_500, 1, 2),
+    client('demo-m-titan', 'Gimnasio Titán', 'Mantenimiento', 1_800, 28, 2, { graceDays: 5 }),
+  ]
+  const charged = withCharges([], clients, base, today)
+  const fees: { r: Receivable; date: ISODate; amount: number }[] = []
+  for (const c of clients) {
+    const mine = charged.filter((r) => r.clientId === c.id)
+    const whole = c.id === 'demo-m-bella' ? mine.slice(0, -2) : c.id === 'demo-m-titan' ? mine.slice(0, -1) : c.id === 'demo-m-pena' ? [...mine, ...comingFees(c, charged, base, today, 1)] : mine
+    for (const r of whole) fees.push({ r, date: r.date > today ? addDays(today, -1) : r.date, amount: r.amount })
+    if (c.id === 'demo-m-titan' && mine.length) fees.push({ r: mine[mine.length - 1], date: mine[mine.length - 1].date, amount: m(800) })
+  }
+  for (const f of fees) at(f.r.id, f.date, () => add(f.date, f.amount, 'income', 'demo-nomina', f.r.person, 'negocio', { note: f.r.concept }))
   scheduled.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
   let next = 0
 
@@ -341,5 +362,12 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     { id: 'demo-o-ana', person: 'Ana', concept: 'Cupcakes para la oficina', kind: 'sale', amount: m(1_800), date: addDays(today, -2), categoryId: BIZ_IN, payments: [], createdAt: 0 },
     { id: 'demo-o-pedro', person: 'Pedro', concept: 'Bizcocho de boda', kind: 'sale', amount: m(6_500), date: pedroDate, due: addDays(pedroDate, 10), categoryId: BIZ_IN, payments: paid('pedro', pedroPaid, m(6_500), 'demo-nomina'), closedAt: pedroPaid, createdAt: 0 },
   ]
-  return { settings, accounts, txs, recurring: recur, goals, budgets, rules, categories, businesses, receivables }
+  // A month is written down once something of it was paid; the rest is worked out from each client.
+  for (const { r, date, amount } of fees) {
+    const written: Receivable = { ...r, payments: paid(r.id, date, amount, 'demo-nomina') }
+    delete written.virtual
+    if (amount >= r.amount) written.closedAt = date
+    receivables.push(written)
+  }
+  return { settings, accounts, txs, recurring: recur, goals, budgets, rules, categories, businesses, receivables, clients }
 }

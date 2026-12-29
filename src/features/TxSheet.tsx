@@ -215,7 +215,7 @@ export function TxSheet({ tx, draft, top, onClose, onDone }: { tx?: Tx; draft?: 
     if (link && tx) {
       const r = owedAfterTx(link, { date: t.date, base: worth(link.role === 'out' ? link.r.amount : (paid?.amount ?? 0)), accountId: t.accountId })
       store.bulk({ removeTxs: [tx], txs: [t], lists: [{ kind: 'receivables', item: r }] })
-      toast('Cambios guardados, también en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
+      toast(`Cambios guardados, también en ${r.clientId ? 'Mensualidades' : '«Me deben»'}`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
       onDone(t.id)
       return
     }
@@ -234,7 +234,7 @@ export function TxSheet({ tx, draft, top, onClose, onDone }: { tx?: Tx; draft?: 
     if (link) {
       const r = owedAfterTx(link, null)
       store.bulk({ removeTxs: [tx], lists: [{ kind: 'receivables', item: r }] })
-      toast(link.role === 'pay' ? 'Pago eliminado: vuelve a contar en lo que te deben' : 'Movimiento eliminado; el préstamo sigue en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'receivables', item: paid ? withPayment(r, paid) : link.r }] }) } })
+      toast(link.role === 'pay' ? (r.clientId ? `Pago eliminado: ${r.person} vuelve a quedar pendiente` : 'Pago eliminado: vuelve a contar en lo que te deben') : 'Movimiento eliminado; el préstamo sigue en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'receivables', item: paid ? withPayment(r, paid) : link.r }] }) } })
       onDone()
       return
     }
@@ -314,10 +314,10 @@ export function TxSheet({ tx, draft, top, onClose, onDone }: { tx?: Tx; draft?: 
             <div className="min-w-0 flex-1 text-sm">
               <p>
                 {link.role === 'out' ? `Es el préstamo a ${link.r.person}` : `Es un pago de ${link.r.person}`}
-                {link.r.concept && link.r.concept !== 'Préstamo' ? ` por ${link.r.concept}` : ''}. Si lo cambias aquí, también cambia en «Me deben».
+                {link.r.concept && link.r.concept !== 'Préstamo' ? ` por ${link.r.concept}` : ''}. Si lo cambias aquí, también cambia en {link.r.clientId ? 'Mensualidades' : '«Me deben»'}.
               </p>
               <button type="button" className="link mt-1 text-sm" onClick={() => openSheet({ kind: 'owed', owed: link.r }, () => onDone())}>
-                Ver la deuda
+                {link.r.clientId ? 'Ver el cobro' : 'Ver la deuda'}
               </button>
             </div>
           </div>

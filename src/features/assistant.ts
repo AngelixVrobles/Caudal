@@ -11,7 +11,8 @@ import { instalments, type CardStatus } from '../engine/cards'
 import { summarize, txBase, goalSaved, goalMonthly, recurringCurrency } from '../engine/finance'
 import { simulate, type PayMode, type SimResult } from '../engine/plan'
 import { defaultAccount, guessCategory } from '../engine/parse'
-import { debtors } from '../engine/owed'
+import { feeMonth, feesPaid, feeWords, isFee, perMonth, type FeeState } from '../engine/clients'
+import { debtors, isOpen, leftOf } from '../engine/owed'
 import { aiCaps, aiError, getSample } from './ai'
 
 // --- conversation state (memory only: closes with the tab) ---------------------------------
@@ -134,7 +135,9 @@ function context(): { text: string } {
       return `${b.name}: entró ${m(t?.income ?? 0)}, gastó ${m(t?.expense ?? 0)}, ganancia ${m((t?.income ?? 0) - (t?.expense ?? 0))}`
     })
     .join('; ')
-  const owed = debtors(data.receivables, today)
+  const fee = isFee(data.clients)
+  const fees = feeMonth(data, s, today, today)
+  const owed = debtors(data.receivables.filter((r) => !fee(r)), today)
     .slice(0, 8)
     .map((x) => `${x.person} ${m(x.left)}${x.overdue ? ` (vencido: ${m(x.overdue)})` : x.next ? ` (quedó en pagar el ${x.next})` : ''}`)
     .join('; ')
@@ -152,7 +155,8 @@ function context(): { text: string } {
     `Dinero en cuentas de uso diario: ${m(d.worth.liquid)}. Ahorro e inversión: ${m(d.worth.saved)}. Reservas de efectivo (débito, efectivo y ahorro): ${m(d.worth.reserves)}. Deudas: ${m(d.worth.debts)}. Patrimonio neto: ${m(d.worth.net)}.`,
     `Este periodo: ingresos ${m(d.cur.income)}, gastos ${m(d.cur.expense)}. Principales gastos: ${top || 'ninguno'}.`,
     ...(biz ? [`Negocios este periodo (sus gastos salen de lo que venden, no del presupuesto personal): ${biz}.`] : []),
-    ...(owed ? [`Te deben (préstamos y ventas fiadas; cuenta en el patrimonio; lo que devuelven de un préstamo no es ingreso): ${owed}. Total: ${m(d.worth.owed)}.`] : []),
+    ...(owed ? [`Te deben (préstamos y ventas fiadas; cuenta en el patrimonio; lo que devuelven de un préstamo no es ingreso): ${owed}. Con lo que deben los clientes de mensualidades, el total por cobrar es ${m(d.worth.owed)}.`] : []),
+    ...(data.clients.length ? [`Cobra mensualidades a ${data.clients.filter((c) => c.active).length} clientes (${m(perMonth(data.clients, s))} al mes). De este mes pagaron ${fees.paid} de ${fees.count}: entraron ${m(fees.collected)} de ${m(fees.expected)}. Atrasado: ${m(fees.late)}. Consulta mensualidades_clientes antes de hablar de ellos.`] : []),
     `Próximos pagos (14 días): ${bills || 'ninguno'}.`,
     ...(d.cards.length ? [`Tiene ${d.cards.length === 1 ? '1 tarjeta' : `${d.cards.length} tarjetas`} de crédito: consulta tarjetas_credito antes de hablar de ellas.`] : []),
     `Salud financiera: ${d.health.score}/100.`,
@@ -176,6 +180,7 @@ Reglas:
 - Usa las herramientas para consultar datos antes de dar cifras. Nunca inventes montos, fechas ni movimientos.
 - Para registrar un movimiento usa proponer_movimiento; para límites de presupuesto, proponer_presupuesto. La persona confirma en la app; no digas que ya quedó guardado.
 - Para preguntas tipo "¿me alcanza?" usa simular_compra.
+- Si alguien pagó una mensualidad o algo que debía, no uses proponer_movimiento (quedaría como un ingreso aparte y seguiría debiendo): di que toque «Pagó» en Mensualidades o «Anotar pago» en Me deben, o que escriba en Agregar «María me pagó».
 - Pagar una tarjeta es una transferencia de una cuenta a la tarjeta, nunca un gasto: las compras ya se contaron al hacerlas.
 - Respuestas breves: 2 a 6 líneas. Puedes usar listas con "- " y **negritas**. No uses tablas ni encabezados.
 - Si te piden algo fuera de finanzas personales, redirige con amabilidad.
@@ -183,6 +188,8 @@ Reglas:
 Contexto actual:`
 
 // --- tools ----------------------------------------------------------------------------------------
+
+const FEE_STATUS: Record<FeeState, string> = { late: 'atrasado', today: 'se cobra hoy', due: 'cobrado, con días para pagar', soon: 'todavía no se cobra', paid: 'pagado', skipped: 'no se le cobra' }
 
 const CARD_STATUS: Record<CardStatus, string> = {
   setup: 'faltan sus fechas de corte y de pago',
@@ -338,6 +345,38 @@ function makeTools(botId: string): SampleTool[] {
             limite: c.limit === null ? null : units(c.limit),
             tasa_anual: c.apr,
             cuotas: instalments(c).map((p) => ({ compra: p.tx.payee, van: p.done, de: p.months, cada_una: units(p.part), falta: units(p.left) })),
+          })),
+        }
+      },
+    },
+    {
+      name: 'mensualidades_clientes',
+      description: 'Clientes que pagan una mensualidad o cuota: monto, día de cobro, si pagaron un mes, qué meses deben y cuándo es su próximo cobro.',
+      inputSchema: { type: 'object', properties: { mes: { type: 'string', description: 'YYYY-MM; por defecto, el mes actual' } } },
+      execute: (i) => {
+        noteTool('Revisó tus mensualidades')
+        const { data, s, d } = ctxNow()
+        const month = isISODate(`${str(i.mes, 7)}-01`) ? `${str(i.mes, 7)}-01` : d.today
+        const f = feeMonth(data, s, month, d.today)
+        return {
+          mes: month.slice(0, 7),
+          pagaron: f.paid,
+          con_cobro_este_mes: f.count,
+          cobrado: units(f.collected),
+          por_cobrar_del_mes: units(f.expected - f.collected),
+          atrasado_en_total: units(f.late),
+          clientes: f.rows.slice(0, 60).map(({ c, fee, state, owed, left, next }) => ({
+            cliente: c.name,
+            concepto: c.concept || null,
+            monto: units(c.amount),
+            moneda: c.currency ?? s.baseCurrency,
+            cada: c.freq,
+            dia_de_cobro: c.day,
+            en_pausa: !c.active,
+            este_mes: fee && state ? `${FEE_STATUS[state]}${isOpen(fee) && fee.payments.length ? ` (${feesPaid([fee]).toLowerCase()}, faltan ${units(leftOf(fee))})` : ''}` : 'sin cobro',
+            debe: owed.length ? feeWords(owed) : null,
+            debe_en_total: units(left),
+            proximo_cobro: next?.date ?? null,
           })),
         }
       },

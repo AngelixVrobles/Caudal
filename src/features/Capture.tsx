@@ -8,6 +8,7 @@ import { Segmented } from '../ui/Field'
 import { Tile } from '../ui/bits'
 import { isDup } from '../engine/dupes'
 import { effects, isReady } from '../engine/entries'
+import { isOpen } from '../engine/owed'
 import { parseMany, type Parsed } from '../engine/parse'
 import { aiError, readBankText, readReceipt, useAI, type Draft } from './ai'
 import { DraftCard, type CapDraft } from './DraftCard'
@@ -43,7 +44,9 @@ function examples(data: AppData): string[] {
   const card = data.accounts.some((a) => !a.archived && a.type === 'credit')
   // "vendí 20 pollos a 350", with what you sell when its name can be counted.
   const goods = data.businesses.map((b) => b.name.trim().toLowerCase()).find((n) => /^\p{L}{3,}s$/u.test(n)) ?? 'pollos'
-  return ['350 colmado ayer', '2000 gasolina y 150 café', data.businesses.length ? `vendí 20 ${goods} a 350` : '+45000 nómina', ...(card ? ['pagué la tarjeta 5000', 'nevera 27600 en 12 cuotas'] : ['5000 de débito a ahorro']), 'Juan me debe 3000']
+  // One who still owes, so that trying it says something.
+  const client = (data.clients.find((c) => c.active && data.receivables.some((r) => r.clientId === c.id && isOpen(r))) ?? data.clients.find((c) => c.active))?.name
+  return ['350 colmado ayer', '2000 gasolina y 150 café', data.businesses.length ? `vendí 20 ${goods} a 350` : '+45000 nómina', ...(card ? ['pagué la tarjeta 5000', 'nevera 27600 en 12 cuotas'] : ['5000 de débito a ahorro']), 'Juan me debe 3000', ...(client ? [`${client} me pagó`] : [])]
 }
 
 /** A debt you already have is shown, but not saved again unless you mark it. */
@@ -122,6 +125,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
   const after = effects(
     data,
     ctx.s,
+    today,
     drafts.map((d) => (d.saved ? { ...d, include: false } : d)),
   )
   const aiOff = ai.state === 'off'

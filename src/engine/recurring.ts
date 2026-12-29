@@ -1,6 +1,6 @@
 import type { AppData, Freq, Recurring, Tx } from '../data/types'
 import { addDays, addMonths, diffDays, parseISO, toISO, daysInMonth, type ISODate } from '../lib/dates'
-import { merchantKey, uid } from '../lib/text'
+import { merchantKey, sameMerchant, uid } from '../lib/text'
 import { FREQ_PER_MONTH } from '../data/defaults'
 
 /** The occurrence after `date` for a frequency. */
@@ -69,12 +69,6 @@ export function upcoming(data: AppData, today: ISODate, days: number): Upcoming[
 
 /** How many days away from its day a payment is still taken for that one. */
 const NEAR: Record<Freq, number> = { weekly: 3, biweekly: 6, semimonthly: 6, monthly: 12, bimonthly: 20, quarterly: 25, semiannual: 30, yearly: 30 }
-
-/** "Altice" and "Altice factura", whichever way round. */
-function sameMerchant(a: string, b: string): boolean {
-  const [x, y] = [merchantKey(a), merchantKey(b)]
-  return !!x && !!y && (x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `))
-}
 
 /** A movement already written down by hand that looks like this payment: confirming it as well would count it twice. */
 export function alreadyNoted(data: AppData, r: Recurring): Tx | undefined {
@@ -173,7 +167,7 @@ export function detectRecurring(data: AppData, today: ISODate): Detected[] {
     if (arr) arr.push(t)
     else groups.set(k, [t])
   }
-  const known = new Set(data.recurring.map((r) => merchantKey(r.name)))
+  const known = new Set([...data.recurring, ...data.clients].map((r) => merchantKey(r.name)))
   const out: Detected[] = []
   for (const [k, list] of groups) {
     if (list.length < 3) continue

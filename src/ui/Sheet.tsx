@@ -27,7 +27,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
   const typed = useRef(false)
   const id = useId()
   // The window this one was opened from: it waits underneath, and closing this one goes back to it.
-  const [from] = useState(() => topLayer()?.title)
+  const [from, setFrom] = useState(() => topLayer()?.title)
   const [asking, setAsking] = useState(false)
 
   // A second try closes it: asked once is enough.
@@ -43,6 +43,8 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
   useLayoutEffect(() => {
     const d = ref.current
     if (!d || !open) return
+    // One that closed as this one opened is not waiting underneath: there is nothing to go back to.
+    setFrom(topLayer()?.title)
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!d.open) {
       try {

@@ -1,11 +1,12 @@
 // Turns a line like "350 colmado ayer con visa #casa" into a transaction draft.
-import type { AppData, Account, AccountType, Receivable, Tx } from '../data/types'
+import type { AppData, Account, AccountType, Client, Receivable, Tx } from '../data/types'
 import { isDebtType, MERCHANTS, KEYWORDS } from '../data/defaults'
 import { exchange, fmtMoney, fmtNumber, parseAmount } from '../lib/money'
 import { addDays, addMonths, daysInMonth, parseISO, toISO, type ISODate } from '../lib/dates'
 import { figures } from '../lib/numberWords'
 import { merchantKey, norm, prettyPayee } from '../lib/text'
 import { dueAfter, nextDay, prevDay } from './cards'
+import { covers, FEE_STEP, feeQueue, leftIn, MAX_MONTHS } from './clients'
 import { isOpen, knownPeople, leftOf } from './owed'
 
 /** Sold on credit or lent: money someone owes you. It is not a movement, it goes to «Me deben». */
@@ -55,7 +56,7 @@ export interface Parsed {
   /** Someone paid you, or you collected: so does the next part, unless it says otherwise. */
   got?: boolean
   owed?: OwedSaid
-  /** Someone with open debts that this pays: their name in «Me deben». */
+  /** Whose debt this pays, or whose fee: their name in «Me deben» or in «Mensualidades». */
   from?: string
   /** What you owe: bought on credit and not paid yet, or borrowed, so it has to go back. */
   owing?: 'unpaid' | 'borrowed'
@@ -641,8 +642,40 @@ function personIn(text: string, people: string[]): string | undefined {
   return tie ? undefined : best
 }
 
-/** Someone with open debts whose name a text says. */
-export const debtorIn = (text: string, rs: Receivable[]) => personIn(text, knownPeople(rs.filter(isOpen)))
+/** Someone who may be paying you, whose name a text says: they owe you, or they are a client with a fee. */
+export const debtorIn = (text: string, data: Pick<AppData, 'receivables' | 'clients'>) => personIn(text, withClients(knownPeople(data.receivables.filter(isOpen)), data.clients))
+
+export const withClients = (people: string[], clients: Client[]) => {
+  const had = new Set(people.map(norm))
+  return [...people, ...clients.filter((c) => c.active && !had.has(norm(c.name))).map((c) => c.name)]
+}
+
+/** The client a text names. */
+const clientIn = (text: string, clients: Client[]): Client | undefined => {
+  const live = clients.filter((c) => c.active)
+  const name = live.length ? personIn(text, [...new Set(live.map((c) => c.name))]) : undefined
+  return name ? live.find((c) => c.name === name) : undefined
+}
+
+const FEE = /^(mensualidad(es)?|igualas?|anualidad(es)?)$/
+/** How many of a client's fees some months are: three of them are one when they pay every quarter. */
+const feesIn = (c: Client, months: number) => Math.max(1, Math.round(months / FEE_STEP[c.freq]))
+/** "3 meses", "2 mensualidades", "un año": how many of a client's fees, when no other figure is in the line. */
+function findFees(toks: Tok[], c: Client): number | undefined {
+  const figures = toks.filter((k) => /\d/.test(k.n))
+  const i = figures.length ? toks.indexOf(figures[0]) : toks.findIndex((k, j) => /^una?$/.test(k.n) && /^(ano|mes)$/.test(toks[j + 1]?.n ?? ''))
+  if (figures.length > 1 || i < 0 || !/^(\d{1,2}|una?)$/.test(toks[i].n)) return undefined
+  const count = Number(toks[i].n) || 1
+  const unit = toks[i + 1]?.n ?? ''
+  let n: number
+  if (/^mes(es)?$/.test(unit)) n = feesIn(c, count)
+  else if (/^anos?$/.test(unit)) n = feesIn(c, count * 12)
+  else if (/^(cuotas?|pagos?)$/.test(unit) || FEE.test(unit)) n = count
+  else return undefined
+  if (n > MAX_MONTHS) return undefined
+  toks[i].used = toks[i + 1].used = true
+  return n
+}
 
 // --- accounts -------------------------------------------------------------------
 
@@ -915,11 +948,11 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
   })
   const spent = given < 0 && toks.some((k) => SPENT.has(k.n))
   const owing = findOwing(toks, given)
-  let owed = given < 0 && !spent && !owing ? findOwed(toks, knownPeople(data.receivables), new Set([...Object.keys(KIND_WORDS), ...GENERIC_ACCOUNT_WORDS, ...data.accounts.flatMap(accountWords)])) : undefined
+  let owed = given < 0 && !spent && !owing ? findOwed(toks, withClients(knownPeople(data.receivables), data.clients), new Set([...Object.keys(KIND_WORDS), ...GENERIC_ACCOUNT_WORDS, ...data.accounts.flatMap(accountWords)])) : undefined
   let payWord = given < 0 && !owed ? toks.find((k) => !k.used && PAY_WORDS.has(k.n)) : undefined
   /** Who pays you, when they already owed you. In "pago a Juan" it is you who pays. */
   let from: string | undefined
-  const debtor = () => debtorIn(raw, data.receivables)
+  const debtor = () => debtorIn(raw, data)
   if (payWord && !spent && !owing && /^(pago|abono|saldo)$/.test(payWord.n)) {
     from = debtor()
     let i = from ? toks.findIndex((k) => k.n === norm(from ?? '').split(' ').find((w) => !TITLES.has(w))) - 1 : -1
@@ -930,6 +963,8 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
       payWord = undefined
     }
   }
+  // In "pago a María" the money is yours.
+  const client = owed || owing || spent || payWord ? undefined : clientIn(raw, data.clients)
   const pays = !!payWord || !!inherit?.pays
   const bought = toks.some((k) => BUY_WORDS.has(k.n))
   const cashOut = toks.find((k) => !k.used && CASH_OUT.has(k.n))
@@ -965,9 +1000,12 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
 
   const base = s?.baseCurrency ?? 'DOP'
   let accs = findAccounts(toks, data, today, pays && type !== 'income', !!months)
+  /** "María me pagó 3 meses": how many of their fees, instead of how much. */
+  const fees = client ? findFees(toks, client) : undefined
   const sum = addUp(toks, findAmounts(toks), months, base)
   let amount = sum.cents
-  const said = sum.currency
+  let said = sum.currency
+  let saidCents = sum.cents
   if (toks.some((k) => k.used && /^-\D{0,3}\d/.test(k.n))) type = 'expense'
 
   const acc = (id: string | undefined) => data.accounts.find((a) => a.id === id)
@@ -1061,12 +1099,17 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
   // --- what the line does not say, from what came before it ---
   const guess = (t: 'expense' | 'income') => guessCategory(data, payee || words.join(' '), t, words)
   const onDebt = accs.some(owes)
-  if (type === 'expense' && did >= 0 && !onDebt && !guess('expense').id) ((type = 'income'), (told = got = true))
+  const fee = words.some((w) => FEE.test(w))
+  /** The amount is a client's fee, or several of them, in this currency. */
+  const isFee = (c: Client, cur: string) => !!s && !!amount && covers(s, feeQueue(c, data.receivables, s, today), amount, cur) > 0
+  /** A client and their fee, or the very amount of it: they paid you. */
+  const paysFee = () => !!client && (fee || !!fees || isFee(client, said ?? base) || (!said && !!client.currency && isFee(client, client.currency)))
+  if (type === 'expense' && did >= 0 && !onDebt && (!guess('expense').id || (client && fee))) ((type = 'income'), (told = got = true))
+  else if (type === 'expense' && !told && !onDebt && !(prev?.told && prev.type === 'expense') && paysFee() && !guess('expense').id) ((type = 'income'), (told = got = true))
   else if (!told && type === 'expense' && !months && !onDebt && !(prev?.told && prev.type === 'expense')) {
     const out = guess('expense')
     const into = guess('income')
     const learned = (g: typeof out) => g.source === 'history' || g.source === 'rule'
-    const fee = words.some((w) => /^(mensualidad(es)?|igualas?)$/.test(w))
     if (prev?.owed && !out.id && words.length <= 3) {
       // "Juan me debe 3000 y Luis 2000"
       owed = { ...prev.owed, person: payee }
@@ -1090,6 +1133,23 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
   // "Juan me pagó todo"
   if (from && !amount && (toks[given]?.n === 'saldo' || toks.some((k) => /^(todo|completo|deuda|resto|saldo)$/.test(k.n)))) amount = data.receivables.reduce((n, r) => (norm(r.person) === norm(from ?? '') ? n + leftOf(r) : n), 0)
   if (from && payee) payee = tidy(payee.replace(/(^|\s)(todo|completo|deuda|resto|saldo)(?=\s|$)/gi, ' '))
+  const payer = from && client && norm(client.name) === norm(from) ? client : undefined
+  /** "Mensualidad de enero de María" says nothing more than who. */
+  let onlyFee = false
+  if (payer && s) {
+    const own = new Set(norm(payer.name).split(' '))
+    const months = words.filter((w) => w in MONTHS).length
+    const cur = payer.currency ?? base
+    if (!amount && !sum.missing) {
+      // "María me pagó": the fee is known. The oldest one owed, or the next; more when the line says how many.
+      amount = feeQueue(payer, data.receivables, s, today)
+        .slice(0, fees ?? feesIn(payer, months))
+        .reduce((n, r) => n + leftIn(r, cur, s), 0)
+      if (amount) ((said = cur), (saidCents = amount))
+    } else if (!said && cur !== base && !isFee(payer, base) && isFee(payer, cur)) said = cur // "María me pagó 25", and the fee is US$25
+    onlyFee = words.every((w) => own.has(w) || FEE.test(w) || w in MONTHS || /^(mes|meses|pago|todo|completo|deuda|resto|saldo)$/.test(w))
+    if (onlyFee) payee = payer.name
+  }
 
   let categoryId: string | undefined
   let categorySource: Parsed['categorySource']
@@ -1098,6 +1158,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     categoryId = g.id
     categorySource = g.source
     if (g.rename) payee = g.rename
+    if (payer?.categoryId && (onlyFee || !categoryId) && data.categories.some((c) => c.id === payer.categoryId && !c.archived)) ((categoryId = payer.categoryId), (categorySource = 'history'))
     if (!categoryId && type === 'income' && data.categories.some((c) => c.id === 'otros_ingresos')) {
       categoryId = words.some((w) => SALARY_WORDS.has(w)) && data.categories.some((c) => c.id === 'salario') ? 'salario' : 'otros_ingresos'
       categorySource = 'type'
@@ -1184,7 +1245,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
   if (note) out.note = note
   if (how) out.how = how
   if (sum.missing && !amount) out.missing = sum.missing
-  if (said && sum.cents) out.said = { cents: sum.cents, currency: said }
+  if (said && saidCents) out.said = { cents: saidCents, currency: said }
   if (noRate) out.noRate = noRate
   if (pays) out.pays = true
   if (debt && type === 'expense') out.settles = true

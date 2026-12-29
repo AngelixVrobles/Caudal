@@ -117,6 +117,42 @@ export interface Receivable {
   /** Settled, or written off: when, and what was left unpaid. */
   closedAt?: ISODate
   forgiven?: number
+  /** One month of a client's fee: the client it belongs to. */
+  clientId?: string
+  /** A fee agreed in another currency, as agreed. */
+  fee?: { cents: number; currency: string }
+  /** Worked out from the client, not written down yet: only in memory, never saved. */
+  virtual?: true
+  createdAt: number
+}
+
+/** How often a client pays: always whole months. */
+export type FeeFreq = 'monthly' | 'bimonthly' | 'quarterly' | 'semiannual' | 'yearly'
+
+/** Someone who pays you a fee every so often (a website's hosting and upkeep, a class). Each one due becomes a debt of theirs. */
+export interface Client {
+  id: string
+  name: string
+  /** What the fee is for: "Página web". */
+  concept: string
+  /** The fee, in cents of `currency`. */
+  amount: number
+  /** When it is not your main one. */
+  currency?: string
+  freq: FeeFreq
+  /** The day of the month it is charged, 1 to 31: in a shorter month, its last day. */
+  day: number
+  /** The first charge of the terms above. The ones before it were written down with the terms they had. */
+  since: ISODate
+  /** Days they have to pay after the charge. */
+  graceDays?: number
+  /** For the reminder, as typed. */
+  phone?: string
+  /** The income category their payments go to. */
+  categoryId?: string
+  /** Not while it is paused: no new charges. */
+  active: boolean
+  note?: string
   createdAt: number
 }
 
@@ -249,6 +285,8 @@ export interface Settings {
   split: { needs: number; wants: number; savings: number }
   ai: boolean
   dismissed?: Record<string, number>
+  /** Where clients can pay you, in your own words: it goes in the reminders. */
+  payInfo?: string
   createdAt: number
 }
 
@@ -261,10 +299,13 @@ export interface AppData {
   recurring: Recurring[]
   rules: Rule[]
   businesses: Business[]
+  /** By name. */
+  clients: Client[]
+  /** What people owe you, clients' fees up to today among them. */
   receivables: Receivable[]
   /** Newest first. */
   txs: Tx[]
 }
 
-export const LIST_DOCS = ['accounts', 'categories', 'budgets', 'goals', 'recurring', 'rules', 'businesses', 'receivables'] as const
+export const LIST_DOCS = ['accounts', 'categories', 'budgets', 'goals', 'recurring', 'rules', 'businesses', 'clients', 'receivables'] as const
 export type ListDoc = (typeof LIST_DOCS)[number]

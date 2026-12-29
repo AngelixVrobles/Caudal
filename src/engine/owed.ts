@@ -12,6 +12,9 @@ export const leftOf = (r: Receivable) => (r.closedAt ? 0 : Math.max(0, r.amount 
 
 export const isOpen = (r: Receivable) => leftOf(r) > 0
 
+/** Owed by now. The month a client started to pay ahead is not, until its day comes. */
+export const isOwed = (r: Receivable, today: ISODate) => isOpen(r) && !(r.clientId && r.date > today)
+
 /** Your money in other hands at the end of a day: it counts in what you have. */
 export function owedAt(rs: Receivable[], date: ISODate): number {
   let v = 0
@@ -49,8 +52,8 @@ const urgency = (r: Receivable) => r.due ?? '9999-12-31'
 export function debtors(rs: Receivable[], today: ISODate): Debtor[] {
   const by = new Map<string, Debtor>()
   for (const r of rs) {
+    if (!isOwed(r, today)) continue
     const left = leftOf(r)
-    if (left <= 0) continue
     const key = norm(r.person)
     let d = by.get(key)
     if (!d) by.set(key, (d = { person: r.person.trim(), left: 0, items: [], overdue: 0 }))
@@ -170,6 +173,50 @@ export function paymentTx(data: AppData, s: Settings, r: Receivable, amount: num
 export const samePerson = (a: string, b: string) => norm(a) === norm(b)
 
 /**
+ * A payment written on a debt, with the movement it makes. `amount` is what it takes off the debt, in base-currency
+ * cents; `cents`, what reached the account in its own currency, when that is known.
+ */
+export function pay(data: AppData, s: Settings, r: Receivable, amount: number, p: { accountId: string; date: ISODate; cents?: number }, by?: Stamp): { r: Receivable; tx: Tx } {
+  const tx = paymentTx(data, s, r, amount, p.accountId, p.date, by)
+  if (p.cents !== undefined) tx.amount = p.cents
+  let id = uid(8)
+  // What settles a client's month is the same payment on every device: marked on two before they sync, it is one income.
+  // It is named after what was paid before it, so one that comes later, if the fee goes up, is another.
+  const whole = `full-${paidOf(r)}`
+  if (r.clientId && amount >= leftOf(r) && !r.payments.some((x) => x.id === whole) && !r.dropped?.includes(whole)) {
+    id = whole
+    tx.id = `${r.id}-${paidOf(r)}`
+  }
+  const next: Receivable = { ...r, payments: [...r.payments, { id, date: p.date, amount, accountId: p.accountId, txId: tx.id, at: by?.at ?? Date.now() }] }
+  delete next.virtual
+  return { r: reclose(next), tx }
+}
+
+type OwedItem = { kind: 'receivables'; item: Receivable }
+type OwedId = { kind: 'receivables'; id: string }
+
+/**
+ * How to take back what was written on some debts: each one as it was, its new payments deleted everywhere (undone after
+ * they reached another device, they must not come back from there). One that was not written down before goes away.
+ */
+export function undoOf(before: Receivable[], after: Receivable[]): { lists: OwedItem[]; removes: OwedId[] } {
+  const was = new Map(before.map((r) => [r.id, r]))
+  const lists: OwedItem[] = []
+  const removes: OwedId[] = []
+  for (const r of after) {
+    const old = was.get(r.id)
+    if (!old || old.virtual) {
+      removes.push({ kind: 'receivables', id: r.id })
+      continue
+    }
+    const had = new Set(old.payments.map((p) => p.id))
+    const added = r.payments.filter((p) => !had.has(p.id)).map((p) => p.id)
+    lists.push({ kind: 'receivables', item: added.length ? { ...old, dropped: [...(old.dropped ?? []), ...added] } : old })
+  }
+  return { lists, removes }
+}
+
+/**
  * What a payment settles: the debt of that very amount when there is one, or the most urgent first until the money runs
  * out. `amount` and `rest` are in the account's currency; the rest was not owed.
  */
@@ -193,12 +240,11 @@ export function payDebts(
     if (left <= 0) break
     const part = Math.min(left, leftOf(r))
     left -= part
-    const t = paymentTx(data, s, r, part, p.accountId, p.date, by)
     // In another currency, the last one takes the cents that rounding left behind.
-    if (left <= 0) t.amount = rest
-    rest -= t.amount
-    txs.push(t)
-    debts.push(reclose({ ...r, payments: [...r.payments, { id: uid(8), date: p.date, amount: part, accountId: p.accountId, txId: t.id, at: by?.at ?? Date.now() }] }))
+    const done = pay(data, s, r, part, { ...p, cents: left <= 0 ? rest : undefined }, by)
+    rest -= done.tx.amount
+    txs.push(done.tx)
+    debts.push(done.r)
   }
   return { debts, txs, rest: Math.max(0, rest) }
 }

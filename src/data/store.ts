@@ -1,16 +1,17 @@
 import { useSyncExternalStore } from 'react'
 import { use, errCode, type DB, type UserCap } from '../app/platform'
-import { isISODate, monthKey } from '../lib/dates'
-import type { Account, AppData, Budget, Business, Category, Goal, ListDoc, Receivable, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
+import { isISODate, monthKey, parseISO, todayISO } from '../lib/dates'
+import type { Account, AppData, Budget, Business, Category, Client, Goal, ListDoc, Receivable, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
 import { LIST_DOCS } from './types'
 import { defaultCategories } from './defaults'
+import { isFeeFreq, withCharges } from '../engine/clients'
 import { mergeGoal } from '../engine/goals'
 import { mergeOwed } from '../engine/owed'
 
 // ---------------------------------------------------------------------------
 // Storage layout (per viewer, private): data/users/<uid>/<doc>
 //   settings            the Settings object (top-level keys, update-merged)
-//   accounts | categories | budgets | goals | recurring | rules | businesses | receivables
+//   accounts | categories | budgets | goals | recurring | rules | businesses | clients | receivables
 //                       { items: { <id>: item | null } }  (null = deleted)
 //   tx-YYYY-MM          { items: { <id>: [compact tx array] | null } }
 // Writes are partial patches sent with update() (merge), one at a time per
@@ -136,7 +137,7 @@ export interface SyncStatus {
   readOnly: boolean
 }
 
-const EMPTY: AppData = { settings: null, accounts: [], categories: [], budgets: {}, goals: [], recurring: [], rules: [], businesses: [], receivables: [], txs: [] }
+const EMPTY: AppData = { settings: null, accounts: [], categories: [], budgets: {}, goals: [], recurring: [], rules: [], businesses: [], clients: [], receivables: [], txs: [] }
 const LS_PREFIX = 'caudal:v1:'
 
 function lsGet(key: string): string | null {
@@ -175,6 +176,8 @@ class Store {
   private persistTimer = 0
   private persistFailed = false
   private started = false
+  /** The day `data` was worked out for: what clients owe goes up to it. */
+  private day = ''
   onWriteError: WriteErrorHandler | null = null
   /** The web app's device sync: hears every local change, as the patch that made it. */
   onLocalPatch: ((docId: string, patch: Json, before: Json | undefined) => void) | null = null
@@ -335,7 +338,8 @@ class Store {
       }) as T[]
     }
 
-    const txs: Tx[] = []
+    // A movement in two months at once was written on two devices (a client's fee marked as paid on both, each with its date): the last one counts.
+    const byId = new Map<string, Tx>()
     for (const [id, d] of eff) {
       if (!id.startsWith('tx-')) continue
       const arr = this.decodeOnce(d, () => {
@@ -348,14 +352,19 @@ class Store {
         }
         return out
       }) as Tx[]
-      for (const t of arr) txs.push(t)
+      for (const t of arr) {
+        const had = byId.get(t.id)
+        if (!had || had.createdAt < t.createdAt) byId.set(t.id, t)
+      }
     }
-    txs.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt))
+    const txs = [...byId.values()].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt))
 
     const budgetsArr = list<Budget>('budgets', decodeBudget)
     const budgets: Record<string, Budget> = {}
     for (const b of budgetsArr) budgets[b.categoryId] = b
 
+    this.day = todayISO()
+    const clients = list<Client>('clients', decodeClient).sort((a, b) => a.name.localeCompare(b.name, 'es') || a.createdAt - b.createdAt)
     this.data = {
       settings,
       accounts: list<Account>('accounts', decodeObj<Account>).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
@@ -366,11 +375,20 @@ class Store {
       recurring: list<Recurring>('recurring', decodeRecurring).sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1)),
       rules: list<Rule>('rules', decodeObj<Rule>),
       businesses: list<Business>('businesses', decodeObj<Business>).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt),
-      receivables: list<Receivable>('receivables', decodeReceivable).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt)),
+      clients,
+      // The clients' charges up to today go with the rest of what people owe: worked out here, never written on their own.
+      receivables: [...withCharges(list<Receivable>('receivables', decodeReceivable), clients, settings ?? FALLBACK_SETTINGS, this.day)].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt)),
       txs,
     }
     const pending = this.queue.size + this.sending.size
     if (pending !== this.status.pending) this.setStatus({ pending })
+  }
+
+  /** Midnight passed with the app open, or it came back on another day: today's charges. */
+  newDay() {
+    if (this.day === todayISO()) return
+    this.recompute()
+    this.emit()
   }
 
   private decodeOnce<T>(doc: Json, fn: () => T): T {
@@ -468,7 +486,7 @@ class Store {
   upsert<K extends ListDoc>(kind: K, item: ItemOf<K>) {
     const id = kind === 'budgets' ? (item as Budget).categoryId : (item as { id: string }).id
     const prev = this.rawItem(kind, id)
-    this.patch(kind, { items: { [id]: withRemovals(prev, item) } })
+    this.patch(kind, { items: { [id]: withRemovals(prev, saved(item)) } })
   }
 
   /** Writes the starter categories, once, right before the person's first category edit. */
@@ -481,13 +499,22 @@ class Store {
     this.patch(kind, { items: { [id]: null } })
   }
 
+  /** The months that hold a movement: its own, and any other where a second device wrote it. */
+  private monthsOf(t: Tx): string[] {
+    const own = txDocId(t.date)
+    const out = [own]
+    for (const [id, d] of this.effective) if (id !== own && id.startsWith('tx-') && isPlain(d.items) && d.items[t.id]) out.push(id)
+    return out
+  }
+
   saveTx(t: Tx, prev?: Tx) {
-    if (prev && txDocId(prev.date) !== txDocId(t.date)) this.patch(txDocId(prev.date), { items: { [prev.id]: null } })
-    this.patch(txDocId(t.date), { items: { [t.id]: encodeTx(t) } })
+    const at = txDocId(t.date)
+    if (prev) for (const id of this.monthsOf(prev)) if (id !== at) this.patch(id, { items: { [prev.id]: null } })
+    this.patch(at, { items: { [t.id]: encodeTx(t) } })
   }
 
   removeTx(t: Tx) {
-    this.patch(txDocId(t.date), { items: { [t.id]: null } })
+    for (const id of this.monthsOf(t)) this.patch(id, { items: { [t.id]: null } })
   }
 
   /** Many changes at once, one patch per document (imports, demo data, undo). */
@@ -498,12 +525,12 @@ class Store {
       ;(p.items as Json)[id] = v
       patches.set(docId, p)
     }
-    for (const t of ops.removeTxs ?? []) add(txDocId(t.date), t.id, null)
+    for (const t of ops.removeTxs ?? []) for (const id of this.monthsOf(t)) add(id, t.id, null)
     for (const t of ops.txs ?? []) add(txDocId(t.date), t.id, encodeTx(t))
     for (const r of ops.removes ?? []) add(r.kind, r.id, null)
     for (const l of ops.lists ?? []) {
       const id = l.kind === 'budgets' ? (l.item as Budget).categoryId : (l.item as { id: string }).id
-      add(l.kind, id, withRemovals(this.rawItem(l.kind, id), l.item))
+      add(l.kind, id, withRemovals(this.rawItem(l.kind, id), saved(l.item)))
     }
     if (ops.settings) {
       const prev = this.effective.get('settings') ?? {}
@@ -615,9 +642,19 @@ type ItemOf<K extends ListDoc> = K extends 'accounts'
           ? Recurring
           : K extends 'businesses'
             ? Business
-            : K extends 'receivables'
-              ? Receivable
-              : Rule
+            : K extends 'clients'
+              ? Client
+              : K extends 'receivables'
+                ? Receivable
+                : Rule
+
+/** An item as it is written: that a charge was only worked out is not something to save. */
+function saved(item: unknown): unknown {
+  if (!isPlain(item) || !item.virtual) return item
+  const out = { ...item }
+  delete out.virtual
+  return out
+}
 
 function decodeObj<T>(id: string, v: unknown): T | null {
   if (!isPlain(v)) return null
@@ -656,7 +693,25 @@ function decodeReceivable(id: string, v: unknown): Receivable | null {
   }
   if (out.due !== undefined && !isISODate(out.due)) delete out.due
   if (out.closedAt !== undefined && !isISODate(out.closedAt)) delete out.closedAt
+  if (out.fee !== undefined && !(isPlain(out.fee) && Number.isFinite(out.fee.cents) && typeof out.fee.currency === 'string')) delete out.fee
+  delete out.virtual
   keepDropped(out)
+  return out
+}
+function decodeClient(id: string, v: unknown): Client | null {
+  if (!isPlain(v)) return null
+  const c = stripNulls(v) as unknown as Client
+  if (typeof c.name !== 'string' || !Number.isFinite(c.amount) || !isISODate(c.since)) return null
+  const day = Math.round(Number(c.day))
+  const out: Client = {
+    ...c,
+    id,
+    concept: typeof c.concept === 'string' ? c.concept : '',
+    freq: isFeeFreq(c.freq) ? c.freq : 'monthly',
+    day: day >= 1 && day <= 31 ? day : parseISO(c.since).getDate(),
+    active: c.active !== false,
+  }
+  if (!(Number(c.graceDays) > 0)) delete out.graceDays
   return out
 }
 

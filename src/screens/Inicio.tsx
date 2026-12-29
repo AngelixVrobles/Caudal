@@ -5,18 +5,20 @@ import type { Coming } from '../engine/agenda'
 import { store, useData, useSettings } from '../data/store'
 import { go, goTo, openSheet, showTxs, useDerived } from '../app/state'
 import { BigMoney, Money, useMoney } from '../ui/Money'
-import { Empty, LinkButton, Meter, SectionHead, Tile } from '../ui/bits'
+import { Avatar, Empty, LinkButton, Meter, SectionHead, Tile } from '../ui/bits'
 import { PlasticChip } from '../ui/Plastic'
 import { TxRow } from '../ui/TxRow'
 import { toast } from '../ui/toast'
 import { LineArea, Ring, Sparkline } from '../charts/charts'
 import { CardBadge } from '../features/CardBits'
+import { countWord, FeeBadge, FeeMoney, PaidButton } from '../features/ClientBits'
 import { InsightList } from '../features/InsightList'
 import { useAI } from '../features/ai'
 import { useDictationAvailable } from '../features/voice'
 import { fmtDay, fmtOn, fmtPeriodName, fmtRelDay } from '../lib/dates'
-import { merchantKey } from '../lib/text'
+import { lowerFirst, merchantKey } from '../lib/text'
 import { cardGroups } from '../engine/cards'
+import { feeMonth, feeName, feeWords } from '../engine/clients'
 import { between, bizOf, elapsedShare, netWorthSeries, recurringCurrency, summarize } from '../engine/finance'
 import { alreadyNoted, confirmOccurrence, nextAfter } from '../engine/recurring'
 import { defaultAccount } from '../engine/parse'
@@ -444,6 +446,64 @@ function WorthCard() {
   )
 }
 
+/** Who paid this month and who has not: the ones who owe you can be marked as paid from here. */
+function FeesCard() {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const m = feeMonth(data, ctx.s, today, today)
+  const owing = m.rows.filter((r) => r.owed.length)
+  if (!m.count && !owing.length && !data.clients.some((c) => c.active)) return null
+  const next = m.rows.flatMap((r) => (r.fee && r.state === 'soon' ? [r.fee] : r.next ? [r.next] : [])).sort((a, b) => (a.date < b.date ? -1 : 1))[0]
+  return (
+    <section className="card" aria-labelledby="fees-t">
+      <SectionHead id="fees-t" title="Mensualidades" action={<LinkButton onClick={() => go('mensualidades')}>Ver todo</LinkButton>} />
+      {m.count ? (
+        <>
+          <div className="-mt-1 mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 text-sm text-mute">
+            <span className="font-semibold text-ink">{m.paid === m.count ? (m.count === 1 ? 'Ya te pagó este mes' : `Los ${m.count} pagaron este mes`) : `${m.paid} de ${m.count} pagaron este mes`}</span>
+            <span>
+              <Money cents={m.collected} decimals="never" /> de <Money cents={m.expected} decimals="never" />
+            </span>
+          </div>
+          <Meter value={m.collected} max={m.expected} tone="pos" label={`Cobrado ${m.expected ? Math.round((m.collected / m.expected) * 100) : 0} por ciento de las mensualidades del mes`} />
+        </>
+      ) : null}
+      {owing.length ? (
+        <ul className="@container mt-2 divide-y divide-divider">
+          {owing.slice(0, 3).map(({ c, owed, left }) => {
+            const amount = owed.length > 1 ? <Money cents={left} className="font-semibold" /> : <FeeMoney r={owed[0]} left className="font-semibold" />
+            return (
+              <li key={c.id} className="flex items-center gap-2 py-1">
+                <button type="button" className="row-btn min-w-0 flex-1" onClick={() => openSheet({ kind: 'clientView', clientId: c.id })}>
+                  <Avatar name={c.name} size={36} />
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-2 font-medium [overflow-wrap:anywhere]">{c.name}</span>
+                    <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <FeeBadge r={owed[0]} text={owed.length > 1 ? `Debe ${countWord(c.freq, owed.length)}` : owed[0].date.slice(0, 7) !== today.slice(0, 7) ? `Debe ${feeWords(owed)}` : undefined} />
+                      <span className="text-sm @[400px]:hidden">{amount}</span>
+                    </span>
+                  </span>
+                  <span className="hidden @[400px]:block">{amount}</span>
+                </button>
+                <PaidButton c={c} r={owed[0]} more={owed.length > 1} />
+              </li>
+            )
+          })}
+        </ul>
+      ) : next ? (
+        <p className="mt-3 text-sm text-mute">
+          Nadie te debe. El próximo cobro es {fmtOn(next.date, ctx.s.locale, today)}: {next.person}.
+        </p>
+      ) : null}
+      {owing.length > 3 ? (
+        <button type="button" className="link mt-2 text-sm" onClick={() => go('mensualidades')}>
+          Ver a los {owing.length} que te deben
+        </button>
+      ) : null}
+    </section>
+  )
+}
+
 /** The cards and what each one asks for. The detail is in Tarjetas. */
 function CardsCard() {
   const { cards, ctx, today } = useDerived()
@@ -488,6 +548,7 @@ function ComingIcon({ u }: { u: Coming }) {
         <PlasticChip color={u.card.color} size={36} />
       </span>
     )
+  if (u.fees) return <Tile icon="CalendarCheck" color="teal" size={36} />
   const cat = ctx.cat.get(u.r?.categoryId ?? '')
   return <Tile icon={u.income ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={u.income ? 'teal' : (cat?.color ?? 'gray')} size={36} />
 }
@@ -498,6 +559,8 @@ function UpcomingCard() {
   const total = soon.reduce((s, u) => (u.income ? s : s + u.base), 0)
   const open = (u: Coming) => {
     if (u.card) openSheet({ kind: 'cardPay', account: u.card })
+    else if (u.fees?.length === 1 && u.fees[0].clientId) openSheet({ kind: 'clientView', clientId: u.fees[0].clientId })
+    else if (u.fees) go('mensualidades')
     else if (u.r) openSheet({ kind: 'recurring', rec: u.r })
   }
   return (
@@ -518,6 +581,8 @@ function UpcomingCard() {
                     <span className="block text-[13px] text-mute">
                       {fmtRelDay(u.date, ctx.s.locale, today)}
                       {u.card ? ' · pago de tarjeta' : ''}
+                      {u.fees?.length === 1 ? ` · ${lowerFirst(feeName(u.fees[0]))}` : ''}
+                      {u.fees && u.fees.length > 1 ? ` · ${u.fees.slice(0, 2).map((r) => r.person).join(', ')}${u.fees.length > 2 ? ` y ${u.fees.length - 2} más` : ''}` : ''}
                     </span>
                   </span>
                   <Money cents={u.income ? u.amount : -u.amount} currency={u.currency} sign={u.income} className={`font-semibold ${u.income ? 'text-pos' : ''}`} />
@@ -600,6 +665,7 @@ export function Inicio() {
               <InsightList items={insights} max={3} />
             </section>
           ) : null}
+          <FeesCard />
           <CardsCard />
           <ForecastCard />
           <BudgetCard />

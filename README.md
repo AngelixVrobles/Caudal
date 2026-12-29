@@ -32,7 +32,7 @@ También puedes dictar, fotografiar una factura o pegar el texto que manda el ba
 
 ### El negocio aparte, y quién te debe
 
-Lo que vende y gasta un negocio propio se lleva aparte, así que comprar harina no baja lo que puedes gastar hoy. Y para cobrar un préstamo, el mensaje ya está escrito.
+Lo que vende y gasta un negocio propio se lleva aparte, así que comprar harina no baja lo que puedes gastar hoy. Los clientes que pagan una mensualidad tienen su pantalla: el cobro aparece solo cada mes y se ve quién falta. Y para cobrar, el mensaje ya está escrito.
 
 <picture><source media="(max-width: 999px)" srcset=".github/readme/escena-negocio-movil.svg"><img src=".github/readme/escena-negocio.svg" width="100%" alt="La tarjeta de un negocio de repostería, con su ganancia del mes, RD$8,093, lo que está por cobrar y una gráfica de ingresos y gastos de seis meses. Al lado, el recordatorio para un préstamo: «Hola, Luis. Te escribo para recordarte lo pendiente», con el monto y la fecha, listo para enviar."></picture>
 
@@ -103,7 +103,7 @@ El coste es que cada persona tiene que crear la suya, y pagar su uso aparte.
 
 ## Calidad y límites
 
-- Las trece pantallas pasan axe, con las reglas WCAG 2.1 A y AA, en claro y en oscuro.
+- Las catorce pantallas pasan axe, con las reglas WCAG 2.1 A y AA, en claro y en oscuro.
 - Probé la sincronización con dos navegadores anotando sin conexión. Al volver la red, los dos tenían todo y en el servidor no había una palabra legible.
 - No se conecta con los bancos: los movimientos se anotan o se importan en CSV.
 - El dictado se queda en el dispositivo solo en Chrome para computadora. En los demás navegadores, la app pregunta antes de usar el del navegador.

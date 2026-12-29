@@ -27,6 +27,7 @@ import { Tarjetas } from '../screens/Tarjetas'
 import { Metas } from '../screens/Metas'
 import { Recurrentes } from '../screens/Recurrentes'
 import { Negocios } from '../screens/Negocios'
+import { Mensualidades } from '../screens/Mensualidades'
 import { Cuentas } from '../screens/Cuentas'
 import { Reportes } from '../screens/Reportes'
 import { Deudas } from '../screens/Deudas'
@@ -296,10 +297,18 @@ function TabBar({ route }: { route: Route }) {
             type="button"
             onClick={() => openSheet({ kind: 'more' })}
             aria-current={more ? 'page' : undefined}
-            className={`flex h-16 w-full flex-col items-center justify-center gap-1 text-[11px] font-medium ${more ? 'text-ink' : 'text-faint'}`}
+            className={`flex h-16 w-full flex-col items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap ${more ? 'text-ink' : 'text-faint'}`}
           >
             <Ellipsis size={22} aria-hidden="true" strokeWidth={more ? 2.2 : 1.8} />
-            {more ? navOf(route).label : 'Más'}
+            {/* The longest name does not fit in a fifth of a phone at the size of the rest, and not at all in the narrowest ones. */}
+            {more && navOf(route).label.length > 12 ? (
+              <>
+                <span className="text-[10px] leading-[16.5px] tracking-[-0.03em] max-[360px]:hidden">{navOf(route).label}</span>
+                <span className="min-[360px]:hidden">Más</span>
+              </>
+            ) : (
+              <span>{more ? navOf(route).label : 'Más'}</span>
+            )}
           </button>
         </li>
       </ul>
@@ -417,7 +426,7 @@ function Banners() {
             onClick={() =>
               setAsk({
                 title: 'Empezar con tus datos',
-                body: 'Se borran las cuentas, movimientos, metas, el negocio y las deudas de ejemplo, y configuras Caudal con tus datos reales.',
+                body: 'Se borran las cuentas, movimientos, metas, clientes, el negocio y las deudas de ejemplo, y configuras Caudal con tus datos reales.',
                 label: 'Borrar ejemplo y empezar',
                 danger: true,
                 run: () => void store.wipe(),
@@ -480,6 +489,8 @@ function Screen({ route }: { route: Route }) {
       return <Recurrentes />
     case 'negocios':
       return <Negocios />
+    case 'mensualidades':
+      return <Mensualidades />
     case 'cuentas':
       return <Cuentas />
     case 'reportes':

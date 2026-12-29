@@ -7,7 +7,7 @@ import {
   Cat, Beer, Wine, Pizza, Apple, Salad, CakeSlice, HandCoins, Store, Package, Truck, Headphones, Leaf, MapPin,
   TriangleAlert, CircleAlert, Gauge, CalendarClock, BadgePercent, Hourglass, Copy, Tags, CircleCheck, Lightbulb, Info,
   Egg, Bird, Drumstick, TreePalm, Sprout, Wheat, Tractor, Fish, ShoppingBasket, Globe, CodeXml, Monitor, Megaphone,
-  Camera, Paintbrush, Handshake,
+  Camera, Paintbrush, Handshake, CalendarCheck,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -20,7 +20,7 @@ const ICONS: Record<string, LucideIcon> = {
   Cat, Beer, Wine, Pizza, Apple, Salad, CakeSlice, HandCoins, Store, Package, Truck, Headphones, Leaf, MapPin,
   TriangleAlert, CircleAlert, Gauge, CalendarClock, BadgePercent, Hourglass, Copy, Tags, CircleCheck, Lightbulb, Info,
   Egg, Bird, Drumstick, TreePalm, Sprout, Wheat, Tractor, Fish, ShoppingBasket, Globe, CodeXml, Monitor, Megaphone,
-  Camera, Paintbrush, Handshake,
+  Camera, Paintbrush, Handshake, CalendarCheck,
 }
 
 /** Icons a person can pick for categories, accounts, goals and businesses, with the name a screen reader says. */

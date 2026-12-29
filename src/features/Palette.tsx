@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, CreditCard, Eye, EyeOff, FileSpreadsheet, HandCoins, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Store, Sun, Target, Zap } from 'lucide-react'
+import { ArrowLeftRight, Calculator, CalendarCheck, Camera, ClipboardPaste, CornerDownLeft, CreditCard, Eye, EyeOff, FileSpreadsheet, HandCoins, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Store, Sun, Target, Zap } from 'lucide-react'
 import type { Tx } from '../data/types'
 import { store, useData, useSettings } from '../data/store'
 import { closeSheets, go, openSheet, togglePrivacy, useDerived, useUI, type SheetState } from '../app/state'
@@ -9,7 +9,9 @@ import { Sheet } from '../ui/Sheet'
 import { useMoney } from '../ui/Money'
 import { fmtOn, fmtRelDay } from '../lib/dates'
 import { norm } from '../lib/text'
+import { feeWords, owedFees } from '../engine/clients'
 import { isReady } from '../engine/entries'
+import { leftOf } from '../engine/owed'
 import { parseMany, type Parsed } from '../engine/parse'
 import { canFullscreen, toggleFullscreen, useFullscreen } from './fullscreen'
 import { useAI } from './ai'
@@ -110,6 +112,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
     { id: 'a-acc', group: 'Acciones', label: 'Nueva cuenta', icon: ic(Landmark), run: () => start({ kind: 'account' }), keywords: 'banco tarjeta efectivo' },
     { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => start({ kind: 'recurring' }), keywords: 'recurrente netflix alquiler renta' },
     { id: 'a-biz', group: 'Acciones', label: 'Nuevo negocio', icon: ic(Store), run: () => start({ kind: 'business' }), keywords: 'empresa emprendimiento venta colmado ganancia' },
+    { id: 'a-client', group: 'Acciones', label: 'Nuevo cliente de mensualidad', icon: ic(CalendarCheck), run: () => start({ kind: 'client' }), keywords: 'cobrar mensual cuota pagina web hosting iguala inquilino' },
     { id: 'a-owed', group: 'Acciones', label: 'Anotar quién me debe', icon: ic(HandCoins), run: () => start({ kind: 'owed' }), keywords: 'me deben prestamo prestar fiado cobrar cuenta por cobrar credito' },
     { id: 'a-priv', group: 'Acciones', label: privacy ? 'Mostrar montos' : 'Ocultar montos', hint: 'P', icon: privacy ? ic(Eye) : ic(EyeOff), run: () => (togglePrivacy(), onClose()), keywords: 'privacidad modo privado' },
     {
@@ -138,9 +141,21 @@ export function Palette({ onClose }: { onClose: () => void }) {
         ]
       : []),
   ]
+  // Someone who pays you every month: what they owe, and from there their payment.
+  const clients: Item[] = (nq.length >= 2 ? data.clients.filter((c) => norm(`${c.name} ${c.concept}`).includes(nq)) : []).slice(0, 4).map((c) => {
+    const owed = owedFees(data.receivables, c.id, today)
+    return {
+      id: `c-${c.id}`,
+      group: 'Clientes',
+      label: c.concept ? `${c.name} · ${c.concept}` : c.name,
+      hint: owed.length ? `Te debe ${feeWords(owed)}: ${money(owed.reduce((n, r) => n + leftOf(r), 0))}` : c.active ? 'Al día' : 'Cobros en pausa',
+      icon: ic(CalendarCheck),
+      run: () => openSheet({ kind: 'clientView', clientId: c.id }),
+    }
+  })
   const nav: Item[] = NAV.map((n) => ({ id: `n-${n.id}`, group: 'Ir a', label: n.label, hint: `G ${n.key.toUpperCase()}`, icon: <n.icon size={18} aria-hidden="true" />, run: () => (go(n.id), onClose()), keywords: n.hint }))
   const match = (i: Item) => !nq || norm(`${i.label} ${i.keywords ?? ''}`).includes(nq)
-  items.push(...actions.filter(match).slice(0, nq ? 6 : 4), ...nav.filter(match).slice(0, nq ? 6 : 10))
+  items.push(...clients, ...actions.filter(match).slice(0, nq ? 6 : 4), ...nav.filter(match).slice(0, nq ? 6 : 10))
 
   // 3. Transactions.
   if (nq.length >= 2 && !parsed.length) {

@@ -1049,7 +1049,7 @@ export function BusinessSheet({ business, onClose, onDone }: { business?: Busine
   const mine = business ? data.categories.filter((c) => c.businessId === business.id) : []
   const ids = new Set(mine.map((c) => c.id))
   // Once money went through it, it stays: archive it instead.
-  const used = !!business && (data.txs.some((t) => (t.categoryId && ids.has(t.categoryId)) || t.splits?.some((p) => ids.has(p.categoryId))) || data.recurring.some((r) => r.categoryId && ids.has(r.categoryId)))
+  const used = !!business && (data.txs.some((t) => (t.categoryId && ids.has(t.categoryId)) || t.splits?.some((p) => ids.has(p.categoryId))) || [...data.recurring, ...data.receivables, ...data.clients].some((r) => r.categoryId && ids.has(r.categoryId)))
 
   const save = () => {
     setTried(true)

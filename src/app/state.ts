@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import type { Account, AppData, Business, Category, Goal, Receivable, Recurring, Settings, Tx } from '../data/types'
-import { useData, useSettings } from '../data/store'
+import type { Account, AppData, Business, Category, Client, Goal, Receivable, Recurring, Settings, Tx } from '../data/types'
+import { store, useData, useSettings } from '../data/store'
 import { todayISO, type ISODate } from '../lib/dates'
 import * as F from '../engine/finance'
 import { comingUp, type Coming } from '../engine/agenda'
@@ -11,7 +11,7 @@ import { navigate } from './layers'
 
 // --- Routes (plain #name hashes) ---------------------------------------------------
 
-export const ROUTES = ['inicio', 'movimientos', 'presupuesto', 'tarjetas', 'metas', 'recurrentes', 'negocios', 'cuentas', 'reportes', 'deudas', 'medeben', 'asistente', 'ajustes'] as const
+export const ROUTES = ['inicio', 'movimientos', 'presupuesto', 'tarjetas', 'metas', 'recurrentes', 'negocios', 'mensualidades', 'cuentas', 'reportes', 'deudas', 'medeben', 'asistente', 'ajustes'] as const
 export type Route = (typeof ROUTES)[number]
 
 const readRoute = (): Route => {
@@ -81,7 +81,11 @@ export type SheetState =
   | { kind: 'business'; business?: Business }
   | { kind: 'owed'; owed?: Receivable; draft?: Partial<Receivable>; takeOut?: boolean }
   | { kind: 'owedPay'; owed: Receivable }
-  | { kind: 'owedNote'; person: string }
+  | { kind: 'owedNote'; person: string; clientId?: string }
+  | { kind: 'client'; client?: Client; draft?: Partial<Client> }
+  | { kind: 'clientView'; clientId: string }
+  | { kind: 'feePay'; clientId: string; feeId?: string }
+  | { kind: 'feesImport' }
   | { kind: 'simulate' }
   | { kind: 'csv' }
   | { kind: 'palette' }
@@ -175,7 +179,10 @@ export function togglePrivacy() {
 export function useToday(): ISODate {
   const [d, setD] = useState(todayISO)
   useEffect(() => {
-    const tick = () => setD(todayISO())
+    const tick = () => {
+      store.newDay()
+      setD(todayISO())
+    }
     const now = new Date()
     const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5)
     const t = window.setTimeout(tick, next.getTime() - now.getTime())

@@ -6,6 +6,7 @@ import { CaptureSheet } from './Capture'
 import { AccountSheet, AdjustSheet, BudgetSheet, BusinessSheet, CategorySheet, ConfirmSheet, ContributeSheet, GoalSheet, RecurringSheet } from './forms'
 import { CardPaySheet, StatementSheet } from './CardSheets'
 import { OwedNoteSheet, OwedPaySheet, OwedSheet } from './OwedSheets'
+import { ClientSheet, ClientViewSheet, FeeOrDebtPaySheet, FeeOrDebtSheet, FeePaySheet, FeesImportSheet } from './ClientSheets'
 import { SimulateSheet } from './Simulator'
 import { CsvImportSheet } from './CsvImport'
 import { Palette } from './Palette'
@@ -24,6 +25,7 @@ const SHORTCUTS: [string, string][] = [
   ['G luego E', 'Ir a Metas'],
   ['G luego R', 'Ir a Recurrentes'],
   ['G luego N', 'Ir a Negocios'],
+  ['G luego L', 'Ir a Mensualidades'],
   ['G luego C', 'Ir a Cuentas'],
   ['G luego O', 'Ir a Reportes'],
   ['G luego D', 'Ir a Deudas'],
@@ -116,11 +118,19 @@ function Window({ w, top }: { w: OpenSheet; top: boolean }) {
     case 'business':
       return <BusinessSheet business={sheet.business} onClose={close} onDone={done} />
     case 'owed':
-      return <OwedSheet owed={sheet.owed} draft={sheet.draft} takeOut={sheet.takeOut} onClose={close} onDone={done} />
+      return sheet.owed?.clientId ? <FeeOrDebtSheet owed={sheet.owed} onClose={close} onDone={done} /> : <OwedSheet owed={sheet.owed} draft={sheet.draft} takeOut={sheet.takeOut} onClose={close} onDone={done} />
     case 'owedPay':
-      return <OwedPaySheet owed={sheet.owed} onClose={close} onDone={done} />
+      return sheet.owed.clientId ? <FeeOrDebtPaySheet owed={sheet.owed} onClose={close} onDone={done} /> : <OwedPaySheet owed={sheet.owed} onClose={close} onDone={done} />
     case 'owedNote':
-      return <OwedNoteSheet person={sheet.person} onClose={close} />
+      return <OwedNoteSheet person={sheet.person} clientId={sheet.clientId} onClose={close} />
+    case 'client':
+      return <ClientSheet client={sheet.client} draft={sheet.draft} onClose={close} onDone={done} />
+    case 'clientView':
+      return <ClientViewSheet clientId={sheet.clientId} onClose={close} onDone={done} />
+    case 'feePay':
+      return <FeePaySheet clientId={sheet.clientId} feeId={sheet.feeId} onClose={close} onDone={done} />
+    case 'feesImport':
+      return <FeesImportSheet onClose={close} onDone={done} />
     case 'simulate':
       return <SimulateSheet onClose={close} />
     case 'csv':
