@@ -5,6 +5,26 @@ import { useData } from '../data/store'
 
 const GROUPS: Category['group'][] = ['needs', 'wants', 'savings', 'income']
 
+/** The categories to choose from, in their groups. A business's own sit together under its name. */
+export function CategoryOptions({ categories, kind, value }: { categories: Category[]; kind?: 'expense' | 'income'; value?: string }) {
+  const { businesses } = useData()
+  const list = categories.filter((c) => (!c.archived || c.id === value) && (!kind || c.kind === kind))
+  const bizIds = new Set(businesses.map((b) => b.id))
+  const own = list.filter((c) => !c.businessId || !bizIds.has(c.businessId))
+  const groups = [...GROUPS.map((g) => ({ label: GROUP_LABEL[g], items: own.filter((c) => c.group === g) })), ...businesses.map((b) => ({ label: `Negocio: ${b.name}`, items: list.filter((c) => c.businessId === b.id) }))]
+  return groups
+    .filter((g) => g.items.length)
+    .map((g) => (
+      <optgroup key={g.label} label={g.label}>
+        {g.items.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </optgroup>
+    ))
+}
+
 export function CategorySelect({
   id,
   value,
@@ -22,40 +42,10 @@ export function CategorySelect({
   allowNone?: boolean
   noneLabel?: string
 }) {
-  const { businesses } = useData()
-  const list = categories.filter((c) => (!c.archived || c.id === value) && (!kind || c.kind === kind))
-  // A business's categories sit together under its name.
-  const bizIds = new Set(businesses.map((b) => b.id))
-  const own = list.filter((c) => !c.businessId || !bizIds.has(c.businessId))
   return (
     <select id={id} className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
       {allowNone || !value ? <option value="">{noneLabel}</option> : null}
-      {GROUPS.map((g) => {
-        const items = own.filter((c) => c.group === g)
-        if (!items.length) return null
-        return (
-          <optgroup key={g} label={GROUP_LABEL[g]}>
-            {items.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </optgroup>
-        )
-      })}
-      {businesses.map((b) => {
-        const items = list.filter((c) => c.businessId === b.id)
-        if (!items.length) return null
-        return (
-          <optgroup key={b.id} label={`Negocio: ${b.name}`}>
-            {items.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </optgroup>
-        )
-      })}
+      <CategoryOptions categories={categories} kind={kind} value={value} />
     </select>
   )
 }

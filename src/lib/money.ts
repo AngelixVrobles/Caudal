@@ -160,3 +160,12 @@ export function convert(cents: number, from: string, base: string, rates: Record
   if (!r || !Number.isFinite(r)) return cents
   return Math.round(cents * r)
 }
+
+/** Cents of one currency in another, by way of your main one. Null when there is no rate for it. */
+export function exchange(cents: number, from: string, to: string, s: { baseCurrency: string; rates: Record<string, number> }): number | null {
+  if (from === to) return cents
+  const known = (c: string) => c === s.baseCurrency || (s.rates[c] > 0 && Number.isFinite(s.rates[c]))
+  if (!known(from) || !known(to)) return null
+  const inBase = convert(cents, from, s.baseCurrency, s.rates)
+  return to === s.baseCurrency ? inBase : Math.round(inBase / s.rates[to])
+}

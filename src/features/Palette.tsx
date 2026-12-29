@@ -6,13 +6,14 @@ import { closeSheets, go, openSheet, togglePrivacy, useDerived, useUI, type Shee
 import { NAV } from '../app/nav'
 import { resolveMode } from '../app/theme'
 import { Sheet } from '../ui/Sheet'
-import { toast } from '../ui/toast'
 import { useMoney } from '../ui/Money'
-import { fmtRelDay } from '../lib/dates'
-import { norm, uid } from '../lib/text'
-import { draftTx, parseMany } from '../engine/parse'
+import { fmtOn, fmtRelDay } from '../lib/dates'
+import { norm } from '../lib/text'
+import { isReady } from '../engine/entries'
+import { parseMany, type Parsed } from '../engine/parse'
 import { canFullscreen, toggleFullscreen, useFullscreen } from './fullscreen'
 import { useAI } from './ai'
+import { saveEntries } from './quickSave'
 import { WEB } from '../app/target'
 
 interface Item {
@@ -47,24 +48,31 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const items: Item[] = []
 
   // 1. Natural-language quick add: "350 colmado ayer".
-  const parsed = /\d/.test(q) ? parseMany(q, data, today).filter((p) => p.amount && p.accountId) : []
+  const parsed = /\d/.test(q) ? parseMany(q, data, today).filter((p) => p.amount && (p.accountId || p.owed)) : []
   if (parsed.length && data.accounts.length) {
-    const label =
-      parsed.length === 1
-        ? `${parsed[0].type === 'income' ? 'Ingreso' : parsed[0].type === 'transfer' ? 'Transferencia' : 'Gasto'} de ${money(parsed[0].amount ?? 0, { currency: ctx.acc.get(parsed[0].accountId ?? '')?.currency })} · ${parsed[0].payee || 'sin concepto'}`
-        : `Agregar ${parsed.length} movimientos`
+    const what = (p: Parsed) => {
+      const amount = money(p.amount ?? 0, { currency: p.owed ? undefined : ctx.acc.get(p.accountId ?? '')?.currency })
+      if (p.owed) return `${p.owed.person || 'Alguien'} te debe ${amount}${p.payee ? ` · ${p.payee}` : ''}`
+      if (p.from) return `Pago de ${p.from} · ${amount}`
+      return `${p.type === 'income' ? 'Ingreso' : p.type === 'transfer' ? 'Transferencia' : 'Gasto'} de ${amount} · ${p.payee || 'sin concepto'}`
+    }
+    const debts = parsed.some((p) => p.owed || p.from)
+    const label = parsed.length === 1 ? what(parsed[0]) : `Agregar ${parsed.length} ${debts ? 'anotaciones' : 'movimientos'}`
     const hint = parsed
       .map((p) =>
         [
-          p.type !== 'transfer' ? (ctx.cat.get(p.categoryId ?? '')?.name ?? 'Sin categoría') : null,
+          p.owed ? 'Me deben' : p.from ? 'Baja lo que te debe' : p.type !== 'transfer' ? (ctx.cat.get(p.categoryId ?? '')?.name ?? 'Sin categoría') : null,
           [ctx.acc.get(p.accountId ?? '')?.name, p.type === 'transfer' ? ctx.acc.get(p.toAccountId ?? '')?.name : null].filter(Boolean).join(' → '),
           p.months ? `${p.months} cuotas` : null,
+          p.owed?.due ? `Paga ${fmtOn(p.owed.due, s.locale, today)}` : null,
           fmtRelDay(p.date, s.locale, today),
         ]
           .filter(Boolean)
           .join(' · '),
       )
       .join('  |  ')
+    // Something is missing, or needs a second look: the window for adding says what.
+    const sure = parsed.every((p) => isReady(data, s, p) && !p.owing && !p.owed?.again)
     items.push({
       id: 'quick-add',
       group: 'Agregar al instante',
@@ -72,15 +80,8 @@ export function Palette({ onClose }: { onClose: () => void }) {
       hint,
       icon: ic(Zap),
       run: () => {
-        const now = Date.now()
-        const txs = parsed.map((p, i) => draftTx(p, { id: uid(), source: 'quick', createdAt: now + i })).filter((t): t is Tx => !!t)
-        // Something is still missing: the window for adding says what.
-        if (txs.length < parsed.length) {
-          start({ kind: 'capture', text: q })
-          return
-        }
-        store.bulk({ txs })
-        toast(txs.length === 1 ? 'Movimiento guardado' : `${txs.length} movimientos guardados`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: txs }) } })
+        if (!sure) return start({ kind: 'capture', text: q })
+        saveEntries(data, s, today, parsed, 'quick')
         onClose()
       },
     })

@@ -1,6 +1,7 @@
-import type { OwedPayment, Receivable } from '../data/types'
+import type { AppData, OwedPayment, Receivable, Settings, Tx, TxSource } from '../data/types'
 import { diffDays, type ISODate } from '../lib/dates'
 import { mergeEntries } from '../lib/merge'
+import { convert, exchange } from '../lib/money'
 import { norm, uid } from '../lib/text'
 
 /** What came back so far (up to a day, if given). */
@@ -129,6 +130,77 @@ export function owedAfterTx(link: OwedLink, next: { date: ISODate; base: number;
     r.dropped = [...(r.dropped ?? []), gone.id]
   } else r.payments[i] = { ...r.payments[i], date: next.date, amount: next.base, accountId: next.accountId, at: Date.now() }
   return reclose(r)
+}
+
+/** Base-currency cents in an account's own currency. */
+function inAccount(data: AppData, s: Settings, cents: number, accountId: string): number {
+  return exchange(cents, s.baseCurrency, data.accounts.find((a) => a.id === accountId)?.currency ?? s.baseCurrency, s) ?? cents
+}
+
+/** An account's currency when you have not said what it is worth: a debt cannot be counted from it. */
+export function unpriced(data: AppData, s: Settings, accountId: string | undefined): string | undefined {
+  const currency = data.accounts.find((a) => a.id === accountId)?.currency ?? s.baseCurrency
+  return exchange(1, currency, s.baseCurrency, s) === null ? currency : undefined
+}
+
+/** Who writes a movement and when, when it does not come from a form. */
+export interface Stamp {
+  source: TxSource
+  at: number
+}
+
+/** The money lent leaving your account: its balance goes down, but it is not an expense. */
+export function loanTx(data: AppData, s: Settings, r: Receivable, accountId: string, prev?: Tx, by?: Stamp): Tx {
+  const t: Tx = { id: prev?.id ?? uid(), date: r.date, amount: -inAccount(data, s, r.amount, accountId), type: 'adjust', accountId, payee: `Préstamo a ${r.person}`, source: by?.source ?? 'manual', createdAt: prev?.createdAt ?? by?.at ?? Date.now() }
+  if (r.concept && r.concept !== 'Préstamo') t.note = r.concept
+  return t
+}
+
+export const loanBackPayee = (person: string) => `Pago de ${person}`
+
+/** The movement a payment makes: income in the sale's category, or the loan coming back (not income). */
+export function paymentTx(data: AppData, s: Settings, r: Receivable, amount: number, accountId: string, date: ISODate, by?: Stamp): Tx {
+  const v = inAccount(data, s, amount, accountId)
+  const base = { id: uid(), date, accountId, source: by?.source ?? ('manual' as const), createdAt: by?.at ?? Date.now(), ...(r.concept ? { note: r.concept } : {}) }
+  if (r.kind === 'loan') return { ...base, type: 'adjust', amount: v, payee: loanBackPayee(r.person) }
+  const cat = r.categoryId && data.categories.some((c) => c.id === r.categoryId) ? r.categoryId : data.categories.some((c) => c.id === 'otros_ingresos') ? 'otros_ingresos' : undefined
+  return { ...base, type: 'income', amount: v, payee: r.person, ...(cat ? { categoryId: cat } : {}) }
+}
+
+export const samePerson = (a: string, b: string) => norm(a) === norm(b)
+
+/**
+ * What a payment settles: the debt of that very amount when there is one, or the most urgent first until the money runs
+ * out. `amount` and `rest` are in the account's currency; the rest was not owed.
+ */
+export function payDebts(
+  data: AppData,
+  s: Settings,
+  rs: Receivable[],
+  p: { person: string; amount: number; accountId: string; date: ISODate },
+  today: ISODate,
+  by?: Stamp,
+): { debts: Receivable[]; txs: Tx[]; rest: number } {
+  const items = debtors(rs, today).find((d) => samePerson(d.person, p.person))?.items ?? []
+  const cur = data.accounts.find((a) => a.id === p.accountId)?.currency ?? s.baseCurrency
+  const total = convert(p.amount, cur, s.baseCurrency, s.rates)
+  const exact = items.find((r) => leftOf(r) === total)
+  const debts: Receivable[] = []
+  const txs: Tx[] = []
+  let left = total
+  let rest = p.amount
+  for (const r of exact ? [exact] : items) {
+    if (left <= 0) break
+    const part = Math.min(left, leftOf(r))
+    left -= part
+    const t = paymentTx(data, s, r, part, p.accountId, p.date, by)
+    // In another currency, the last one takes the cents that rounding left behind.
+    if (left <= 0) t.amount = rest
+    rest -= t.amount
+    txs.push(t)
+    debts.push(reclose({ ...r, payments: [...r.payments, { id: uid(8), date: p.date, amount: part, accountId: p.accountId, txId: t.id, at: by?.at ?? Date.now() }] }))
+  }
+  return { debts, txs, rest: Math.max(0, rest) }
 }
 
 /** A payment put back after deleting it: with an id of its own, its old one stays deleted everywhere. */

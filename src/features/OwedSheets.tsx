@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Copy, Share2, Trash2 } from 'lucide-react'
-import type { AppData, Receivable, Settings, Tx } from '../data/types'
+import type { AppData, Receivable, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { useDerived } from '../app/state'
 import { Sheet } from '../ui/Sheet'
@@ -14,31 +14,11 @@ import { addDays, addMonths, fmtDay, type ISODate } from '../lib/dates'
 import { norm, uid } from '../lib/text'
 import { defaultAccount, guessCategory } from '../engine/parse'
 import type { Ends } from './forms'
-import { debtors, knownPeople, leftOf, paidOf } from '../engine/owed'
+import { debtors, knownPeople, leftOf, loanBackPayee, loanTx, paidOf, paymentTx, unpriced } from '../engine/owed'
 
 type Kind = Receivable['kind']
 
 // --- movements ----------------------------------------------------------------------------------
-
-/** Base-currency cents in an account's own currency. */
-function inAccount(data: AppData, s: Settings, cents: number, accountId: string): number {
-  const cur = data.accounts.find((a) => a.id === accountId)?.currency ?? s.baseCurrency
-  if (cur === s.baseCurrency) return cents
-  const r = s.rates[cur]
-  return r && Number.isFinite(r) ? Math.round(cents / r) : cents
-}
-
-const loanOutPayee = (person: string) => `Préstamo a ${person}`
-const loanBackPayee = (person: string) => `Pago de ${person}`
-
-/** The movement a payment makes: income in the sale's category, or the loan coming back (not income). */
-function paymentTx(data: AppData, s: Settings, r: Receivable, amount: number, accountId: string, date: ISODate): Tx {
-  const v = inAccount(data, s, amount, accountId)
-  const base = { id: uid(), date, accountId, source: 'manual' as const, createdAt: Date.now(), ...(r.concept ? { note: r.concept } : {}) }
-  if (r.kind === 'loan') return { ...base, type: 'adjust', amount: v, payee: loanBackPayee(r.person) }
-  const cat = r.categoryId && data.categories.some((c) => c.id === r.categoryId) ? r.categoryId : data.categories.some((c) => c.id === 'otros_ingresos') ? 'otros_ingresos' : undefined
-  return { ...base, type: 'income', amount: v, payee: r.person, ...(cat ? { categoryId: cat } : {}) }
-}
 
 /** The movements a debt made, so they leave and come back with it. */
 function linkedTxs(data: AppData, r: Receivable): Tx[] {
@@ -47,15 +27,16 @@ function linkedTxs(data: AppData, r: Receivable): Tx[] {
 }
 
 /** Accounts in your main currency first: a debt is counted in it. */
-function moneyAccounts(data: AppData, base: string) {
+function moneyAccounts(data: AppData, base: string, keep?: string) {
   const live = data.accounts.filter((a) => !a.archived && a.type !== 'credit' && a.type !== 'loan')
-  const same = live.filter((a) => a.currency === base)
+  const same = live.filter((a) => a.currency === base || a.id === keep)
   return same.length ? same : live
 }
 
 // --- the debt ------------------------------------------------------------------------------------
 
-export function OwedSheet({ owed, draft, onClose, onDone }: { owed?: Receivable; draft?: Partial<Receivable> } & Ends) {
+/** `takeOut`: whether a new loan starts as money that left one of your accounts. */
+export function OwedSheet({ owed, draft, takeOut: startOut = true, onClose, onDone }: { owed?: Receivable; draft?: Partial<Receivable>; takeOut?: boolean } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -67,9 +48,9 @@ export function OwedSheet({ owed, draft, onClose, onDone }: { owed?: Receivable;
   const [concept, setConcept] = useState(src.concept ?? '')
   const [catTouched, setCatTouched] = useState(!!src.categoryId)
   const [categoryId, setCategoryId] = useState<string | undefined>(src.categoryId)
-  const accounts = moneyAccounts(data, ctx.s.baseCurrency)
+  const accounts = moneyAccounts(data, ctx.s.baseCurrency, src.accountId)
   const [accountId, setAccountId] = useState<string | undefined>(src.accountId ?? defaultAccount({ ...data, accounts }, today, 'expense'))
-  const [takeOut, setTakeOut] = useState(owed ? !!owed.txId : true)
+  const [takeOut, setTakeOut] = useState(owed ? !!owed.txId : startOut)
   const [date, setDate] = useState<ISODate>(src.date ?? today)
   const [due, setDue] = useState<string>(src.due ?? '')
   const [note, setNote] = useState(src.note ?? '')
@@ -85,7 +66,9 @@ export function OwedSheet({ owed, draft, onClose, onDone }: { owed?: Receivable;
   if (!person.trim()) errors.person = 'Escribe quién te debe.'
   if (!amount || amount <= 0) errors.amount = 'Escribe un monto mayor que cero.'
   else if (owed && amount < paid) errors.amount = `Ya te pagó ${money(paid)}: el total no puede ser menor.`
+  const noRate = unpriced(data, ctx.s, accountId)
   if (loanOut && !accountId) errors.account = 'Elige de qué cuenta salió.'
+  else if (loanOut && noRate) errors.account = `Falta poner en Ajustes a cómo está el ${noRate}.`
   if (due && due < date) errors.due = 'La fecha de pago no puede ser antes del préstamo o la venta.'
   const err = (k: string) => (tried ? errors[k] : undefined)
 
@@ -119,8 +102,9 @@ export function OwedSheet({ owed, draft, onClose, onDone }: { owed?: Receivable;
     const prevOut = owed?.txId ? data.txs.find((t) => t.id === owed.txId) : undefined
     if (loanOut && accountId) {
       r.accountId = accountId
-      const t: Tx = { id: prevOut?.id ?? uid(), date, amount: -inAccount(data, ctx.s, amount, accountId), type: 'adjust', accountId, payee: loanOutPayee(name), source: 'manual', createdAt: prevOut?.createdAt ?? Date.now() }
-      if (r.concept && r.concept !== 'Préstamo') t.note = r.concept
+      const t = loanTx(data, ctx.s, r, accountId, prevOut)
+      // What left in dollars stays as it was, whatever the rate says today.
+      if (owed && prevOut?.accountId === accountId && owed.amount === amount) t.amount = prevOut.amount
       r.txId = t.id
       txs.push(t)
       if (prevOut && prevOut.date !== t.date) removeTxs.push(prevOut)
@@ -134,7 +118,7 @@ export function OwedSheet({ owed, draft, onClose, onDone }: { owed?: Receivable;
     }
     store.bulk({ txs, removeTxs, lists: [{ kind: 'receivables', item: r }] })
     toast(owed ? 'Cambios guardados' : `Anotado: ${name} te debe ${money(amount)}`)
-    onDone()
+    onDone(r.id)
   }
 
   const settle = () => {
@@ -280,7 +264,9 @@ export function OwedPaySheet({ owed, onClose, onDone }: { owed: Receivable } & E
   const errors: Record<string, string> = {}
   if (!amount || amount <= 0) errors.amount = 'Escribe cuánto te pagó.'
   else if (amount > left) errors.amount = `Te debe ${money(left)}. Si te debe más, edita la deuda.`
+  const noRate = unpriced(data, ctx.s, accountId)
   if (!accountId) errors.account = 'Elige dónde lo recibiste.'
+  else if (noRate) errors.account = `Falta poner en Ajustes a cómo está el ${noRate}.`
   const err = (k: string) => (tried ? errors[k] : undefined)
   const half = Math.round(left / 2)
 

@@ -328,6 +328,11 @@
     white-space: nowrap;
     transition: background-color 160ms ease;
   }
+  /* A list or a date laid over its chip, invisible: the chip shows the focus. */
+  .chip:has(> :is(select, input):focus-visible) {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 2px;
+  }
   .chip[aria-pressed="true"],
   .chip[aria-selected="true"],
   .chip.is-on {

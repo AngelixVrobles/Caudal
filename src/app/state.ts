@@ -79,7 +79,7 @@ export type SheetState =
   | { kind: 'budget'; categoryId: string }
   | { kind: 'category'; category?: Category; draft?: Partial<Category> }
   | { kind: 'business'; business?: Business }
-  | { kind: 'owed'; owed?: Receivable; draft?: Partial<Receivable> }
+  | { kind: 'owed'; owed?: Receivable; draft?: Partial<Receivable>; takeOut?: boolean }
   | { kind: 'owedPay'; owed: Receivable }
   | { kind: 'owedNote'; person: string }
   | { kind: 'simulate' }

@@ -116,7 +116,7 @@ function Window({ w, top }: { w: OpenSheet; top: boolean }) {
     case 'business':
       return <BusinessSheet business={sheet.business} onClose={close} onDone={done} />
     case 'owed':
-      return <OwedSheet owed={sheet.owed} draft={sheet.draft} onClose={close} onDone={done} />
+      return <OwedSheet owed={sheet.owed} draft={sheet.draft} takeOut={sheet.takeOut} onClose={close} onDone={done} />
     case 'owedPay':
       return <OwedPaySheet owed={sheet.owed} onClose={close} onDone={done} />
     case 'owedNote':

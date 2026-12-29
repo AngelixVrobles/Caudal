@@ -171,7 +171,7 @@ export function MeDeben() {
         </>
       ) : (
         <div className="card">
-          <Empty icon="HandCoins" title="Nadie te debe… por ahora" body="Anota lo que prestas, lo que vendes fiado o un trabajo que aún no te pagan. Aquí verás quién te debe, cuánto y desde cuándo.">
+          <Empty icon="HandCoins" title="Nadie te debe… por ahora" body="Anota lo que prestas, lo que vendes fiado o un trabajo que aún no te pagan. También puedes escribirlo en Agregar: «Juan me debe 3000».">
             <button type="button" className="btn btn-primary btn-sm" onClick={add}>
               <Plus size={16} aria-hidden="true" /> Nuevo cobro
             </button>
