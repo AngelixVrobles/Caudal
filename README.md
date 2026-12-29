@@ -103,7 +103,7 @@ El coste es que cada persona tiene que crear la suya, y pagar su uso aparte.
 
 ## Calidad y límites
 
-- Las doce pantallas pasan axe, con las reglas WCAG 2.1 A y AA, en claro y en oscuro.
+- Las trece pantallas pasan axe, con las reglas WCAG 2.1 A y AA, en claro y en oscuro.
 - Probé la sincronización con dos navegadores anotando sin conexión. Al volver la red, los dos tenían todo y en el servidor no había una palabra legible.
 - No se conecta con los bancos: los movimientos se anotan o se importan en CSV.
 - El dictado se queda en el dispositivo solo en Chrome para computadora. En los demás navegadores, la app pregunta antes de usar el del navegador.
