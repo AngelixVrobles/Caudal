@@ -168,7 +168,7 @@ export function Movimientos() {
           </label>
           <div className="input flex flex-1 items-center gap-2">
             <Search size={18} className="shrink-0 text-faint" aria-hidden="true" />
-            <input id={`${fid}-q`} type="search" className="min-w-0 flex-1 text-ellipsis bg-transparent outline-none" placeholder="Ej. colmado, #viaje o 250…" value={q} onChange={(e) => (setQ(e.target.value), setLimit(PAGE))} />
+            <input id={`${fid}-q`} type="search" className="min-w-0 flex-1 appearance-none text-ellipsis bg-transparent outline-none" placeholder="Ej. colmado, #viaje o 250…" value={q} onChange={(e) => (setQ(e.target.value), setLimit(PAGE))} />
           </div>
           <div className="flex items-center gap-1 self-start sm:self-auto" role="group" aria-label="Periodo">
             <button type="button" className="icon-btn" onClick={() => shift(-1)} aria-label="Periodo anterior">
@@ -200,11 +200,11 @@ export function Movimientos() {
               </button>
             ))}
             <span className="mx-1 h-6 w-px shrink-0 bg-line" aria-hidden="true" />
-            <select className="chip shrink-0 pr-2" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} aria-label="Filtrar por categoría">
+            <select className="chip shrink-0" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} aria-label="Filtrar por categoría">
               <option value="">Todas las categorías</option>
               <Options items={cats} />
             </select>
-            <select className="chip shrink-0 pr-2" value={accountId} onChange={(e) => setAccountId(e.target.value)} aria-label="Filtrar por cuenta">
+            <select className="chip shrink-0" value={accountId} onChange={(e) => setAccountId(e.target.value)} aria-label="Filtrar por cuenta">
               <option value="">Todas las cuentas</option>
               <Options items={accs} />
             </select>

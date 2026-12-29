@@ -51,10 +51,12 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
         d.setAttribute('open', '')
       }
     }
-    // showModal() moves focus to the first button; a field marked data-autofocus takes it back.
+    // showModal() focuses the first button, the X: Enter would close what was just opened, and Safari draws a ring on it.
+    // A field marked data-autofocus takes the focus instead; without one, the window itself.
     // On touch screens only fields made for typing right away ("always") do: elsewhere the keyboard would cover the sheet.
     const f = d.querySelector<HTMLElement>('[data-autofocus]')
     if (f && (f.dataset.autofocus === 'always' || window.matchMedia('(pointer: fine)').matches)) f.focus()
+    else d.focus({ preventScroll: true })
     openLayer({ id, title: acts.current.title, el: d, leave: () => acts.current.leave() })
     return () => {
       closeLayer(id)
@@ -67,6 +69,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       className={`sheet ${wide ? 'sheet-wide' : ''} ${from ? 'sheet-over' : ''}`}
       aria-labelledby={`${id}-t`}
       onInput={() => {
@@ -122,7 +125,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
               <X size={20} aria-hidden="true" />
             </button>
           </header>
-          <div className="sheet-body flex-1">{children}</div>
+          <div className="sheet-body">{children}</div>
           {asking ? (
             <div className="anim-rise flex flex-wrap items-center gap-2 border-t border-divider px-5 py-3 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))]" role="alert">
               <p className="mr-auto text-[15px] font-medium">¿Cerrar sin guardar lo que escribiste?</p>

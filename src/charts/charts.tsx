@@ -57,6 +57,9 @@ function textWidth(text: string, bold = false): number {
   ink.font = `${bold ? 600 : 400} 12px "Inter Variable", system-ui, sans-serif`
   return ink.measureText(text).width
 }
+/** Room for the figures beside the axis: the widest one fits whole, with its gap. */
+const axisRoom = (labels: string[]) => Math.ceil(Math.max(...labels.map((l) => textWidth(l)))) + 10
+
 /** The name, cut with «…» where it stops fitting. */
 function fitName(name: string, max: number): string {
   if (textWidth(name, true) <= max) return name
@@ -64,6 +67,9 @@ function fitName(name: string, max: number): string {
   while (t.length > 1 && textWidth(`${t}…`, true) > max) t = t.slice(0, -1).trimEnd()
   return `${t}…`
 }
+
+/** A chart's canvas. Safari cuts whatever leaves an svg with round corners, so only its focus ring has them. */
+const PLOT = 'block overflow-visible outline-none focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--c-focus)]'
 
 function Tip({ x, y, children, width }: { x: number; y: number; children: ReactNode; width: number }) {
   const left = Math.max(70, Math.min(width - 70, x))
@@ -117,11 +123,11 @@ export function Columns({ groups, series, height = 220, ariaLabel, currency }: {
   const [ref, width] = useWidth<HTMLDivElement>()
   const f = useFmt(currency)
   const [hi, setHi] = useState<number | null>(null)
-  const padL = 48
   const padB = 26
   const padT = 8
   const max = Math.max(1, ...groups.flatMap((g) => g.values))
   const ticks = niceTicks(0, max, 3)
+  const padL = axisRoom(ticks.map(f.compact))
   const top = ticks[ticks.length - 1]
   const plotH = height - padB - padT
   const plotW = Math.max(0, width - padL)
@@ -132,7 +138,7 @@ export function Columns({ groups, series, height = 220, ariaLabel, currency }: {
   return (
     <div ref={ref} className="relative select-none" style={{ height }}>
       {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0} onKeyDown={(e) => keyNav(e, groups.length, hi, setHi)} onBlur={() => setHi(null)} className="block overflow-visible outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--c-focus)] rounded-md">
+        <svg width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0} onKeyDown={(e) => keyNav(e, groups.length, hi, setHi)} onBlur={() => setHi(null)} className={PLOT}>
           {ticks.map((t) => (
             <g key={t}>
               <line x1={padL} x2={width} y1={y(t)} y2={y(t)} stroke={t === 0 ? 'var(--c-axis)' : 'var(--c-grid)'} strokeWidth={1} />
@@ -209,13 +215,13 @@ export function LineArea({
   const f = useFmt()
   const gid = useId().replace(/:/g, '')
   const [hi, setHi] = useState<number | null>(null)
-  const padL = 52
   const padB = 24
   const padT = 14
   const vals = points.map((p) => p.value)
   const lo = Math.min(0, ...vals)
   const hiV = Math.max(...vals, 1)
   const ticks = niceTicks(zeroLine ? lo : Math.min(...vals), hiV, 3)
+  const padL = axisRoom(ticks.map(f.compact))
   const tMin = ticks[0]
   const tMax = ticks[ticks.length - 1]
   const plotH = height - padB - padT
@@ -244,7 +250,7 @@ export function LineArea({
           role="img"
           aria-label={ariaLabel}
           tabIndex={0}
-          className="block overflow-visible outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--c-focus)] rounded-md"
+          className={PLOT}
           onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
           onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
           onPointerLeave={() => setHi(null)}
@@ -504,7 +510,7 @@ export function Sankey({ nodes, links, height = 360, ariaLabel }: { nodes: Sanke
   return (
     <div ref={ref} className="relative" style={{ height }}>
       {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0} className="block overflow-visible outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--c-focus)] rounded-md" onKeyDown={(e) => keyNav(e, links.length, hi, setHi)} onBlur={() => setHi(null)}>
+        <svg width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0} className={PLOT} onKeyDown={(e) => keyNav(e, links.length, hi, setHi)} onBlur={() => setHi(null)}>
           {paths.map((p, i) =>
             p ? <path key={i} d={p.d} fill={p.l.color} opacity={hi === null ? 0.32 : hi === i ? 0.7 : 0.12} onPointerEnter={() => setHi(i)} onPointerLeave={() => setHi(null)} className="transition-opacity duration-150" /> : null,
           )}
