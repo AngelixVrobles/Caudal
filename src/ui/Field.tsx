@@ -1,4 +1,4 @@
-import { useId, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type ChangeEvent, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useSettings } from '../data/store'
 import { parseAmount, currencyDecimals } from '../lib/money'
@@ -30,8 +30,10 @@ function centsToText(cents: number | null | undefined, currency: string, locale:
 }
 
 /** The text of an amount box: as typed while you write, with its thousands apart («27,600») once you leave it. */
-export function useAmountText(value: number | null, cur: string, onChange: (cents: number | null) => void) {
+export function useAmountText(value: number | null, cur: string, onChange: (cents: number | null) => void, autoFocus = false) {
   const { locale } = useSettings()
+  // The amount its window opened with is there to be replaced: the first focus selects it whole, or on a phone the first tap.
+  const fresh = useRef(autoFocus)
   const [text, setText] = useState(() => centsToText(value, cur, locale))
   const [last, setLast] = useState(value)
   const [editing, setEditing] = useState(false)
@@ -47,10 +49,18 @@ export function useAmountText(value: number | null, cur: string, onChange: (cent
       // back. It waits for the event to end because only then is the selection in place.
       queueMicrotask(() => {
         if (document.activeElement !== el) return
-        const whole = el.value !== '' && el.selectionStart === 0 && el.selectionEnd === el.value.length
+        // A tap puts the cursor where it lands, and only after this: it is dealt with in onClick.
+        const opened = fresh.current && !el.matches(':active')
+        if (opened) fresh.current = false
+        const whole = el.value !== '' && (opened || (el.selectionStart === 0 && el.selectionEnd === el.value.length))
         flushSync(() => setEditing(true))
         if (whole) el.select()
       })
+    },
+    onClick: (e: MouseEvent<HTMLInputElement>) => {
+      if (!fresh.current) return
+      fresh.current = false
+      e.currentTarget.select()
     },
     onBlur: () => setEditing(false),
     onChange: (e: ChangeEvent<HTMLInputElement>) => {
@@ -87,7 +97,7 @@ export function AmountInput({
 }) {
   const s = useSettings()
   const cur = currency ?? s.baseCurrency
-  const box = useAmountText(value, cur, onChange)
+  const box = useAmountText(value, cur, onChange, autoFocus)
   return (
     <div className={`input flex items-center gap-2 ${large ? 'min-h-[64px]' : ''}`}>
       <span className={`shrink-0 text-mute font-semibold ${large ? 'text-xl' : 'text-sm'}`}>{cur}</span>
@@ -121,7 +131,7 @@ export function RateField({ id, code, value, onChange, error }: { id: string; co
   )
 }
 
-export function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (v: boolean) => void; label: string; description?: string }) {
+export function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (v: boolean) => void; label: string; description?: ReactNode }) {
   const id = useId()
   return (
     <div className="flex items-center justify-between gap-4 py-2">

@@ -1,6 +1,7 @@
 import type { OwedPayment, Receivable } from '../data/types'
 import { diffDays, type ISODate } from '../lib/dates'
-import { norm } from '../lib/text'
+import { mergeEntries } from '../lib/merge'
+import { norm, uid } from '../lib/text'
 
 /** What came back so far (up to a day, if given). */
 export const paidOf = (r: Receivable, upTo: ISODate = '9999-12-31') => r.payments.reduce((s, p) => (p.date <= upTo ? s + p.amount : s), 0)
@@ -130,6 +131,9 @@ export function owedAfterTx(link: OwedLink, next: { date: ISODate; base: number;
   return reclose(r)
 }
 
+/** A payment put back after deleting it: with an id of its own, its old one stays deleted everywhere. */
+export const withPayment = (r: Receivable, p: OwedPayment): Receivable => reclose({ ...r, payments: [...r.payments, { ...p, id: uid(8), at: Date.now() }] })
+
 /**
  * The same debt, changed on this device and on another before they synced. This device's own edits
  * win, as everywhere else, but the payments of both copies stay (the newer copy of one changed on
@@ -137,14 +141,8 @@ export function owedAfterTx(link: OwedLink, next: { date: ISODate; base: number;
  * missing from what the person still owes.
  */
 export function mergeOwed(remote: Receivable, local: Receivable): Receivable {
-  const dropped = new Set([...(remote.dropped ?? []), ...(local.dropped ?? [])])
-  const byId = new Map<string, OwedPayment>()
-  for (const p of [...remote.payments, ...local.payments]) {
-    const had = byId.get(p.id)
-    if (!had || (p.at ?? 0) >= (had.at ?? 0)) byId.set(p.id, p)
-  }
-  const payments = [...byId.values()].filter((p) => !dropped.has(p.id)).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
-  const r: Receivable = { ...local, payments }
-  if (dropped.size) r.dropped = [...dropped]
+  const { list, dropped } = mergeEntries({ list: remote.payments, dropped: remote.dropped }, { list: local.payments, dropped: local.dropped })
+  const r: Receivable = { ...local, payments: list }
+  if (dropped.length) r.dropped = dropped
   return reclose(r)
 }

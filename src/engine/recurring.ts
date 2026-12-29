@@ -67,6 +67,37 @@ export function upcoming(data: AppData, today: ISODate, days: number): Upcoming[
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 }
 
+/** How many days away from its day a payment is still taken for that one. */
+const NEAR: Record<Freq, number> = { weekly: 3, biweekly: 6, semimonthly: 6, monthly: 12, bimonthly: 20, quarterly: 25, semiannual: 30, yearly: 30 }
+
+/** "Altice" and "Altice factura", whichever way round. */
+function sameMerchant(a: string, b: string): boolean {
+  const [x, y] = [merchantKey(a), merchantKey(b)]
+  return !!x && !!y && (x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `))
+}
+
+/** A movement already written down by hand that looks like this payment: confirming it as well would count it twice. */
+export function alreadyNoted(data: AppData, r: Recurring): Tx | undefined {
+  const near = NEAR[r.freq]
+  const since = addDays(r.nextDate, -near)
+  const currency = new Map(data.accounts.map((a) => [a.id, a.currency]))
+  let best: Tx | undefined
+  let bestOff = near + 1
+  for (const t of data.txs) {
+    if (t.date < since) break
+    const off = Math.abs(diffDays(t.date, r.nextDate))
+    if (off >= bestOff || t.type !== r.type || t.recurringId) continue
+    // Paid from an account in another currency, the two amounts cannot be compared: the name is enough.
+    const likely = currency.get(t.accountId) !== currency.get(r.accountId ?? t.accountId) || (t.amount > r.amount * 0.5 && t.amount < r.amount * 2)
+    const alike = likely && sameMerchant(t.payee, r.name)
+    const equal = t.amount === r.amount && !!r.categoryId && t.categoryId === r.categoryId && t.accountId === r.accountId
+    if (!alike && !equal) continue
+    best = t
+    bestOff = off
+  }
+  return best
+}
+
 /** The transaction that records one occurrence, and the item moved to its next date. */
 export function confirmOccurrence(r: Recurring, date: ISODate, amount = r.amount, accountId?: string): { tx: Tx; next: Recurring } {
   const tx: Tx = {

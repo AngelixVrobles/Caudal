@@ -121,7 +121,7 @@ function BusinessCard({ b, p, flow, prev }: { b: Business; p: Period; flow: Flow
 
       <h3 className="eyebrow mt-5 mb-1">Categorías</h3>
       {cats.length ? (
-        <ul className="-mx-2">
+        <ul>
           {cats.map((c) => {
             const v = t.byCat.get(c.id) ?? 0
             return (
@@ -141,7 +141,7 @@ function BusinessCard({ b, p, flow, prev }: { b: Business; p: Period; flow: Flow
       ) : (
         <p className="text-sm text-mute">Este negocio aún no tiene categorías.</p>
       )}
-      <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+      <div className="mt-1 flex flex-wrap gap-x-5 gap-y-3">
         <button type="button" className="link text-sm" onClick={() => openSheet({ kind: 'category', draft: { businessId: b.id } })}>
           Agregar categoría
         </button>
@@ -154,7 +154,7 @@ function BusinessCard({ b, p, flow, prev }: { b: Business; p: Period; flow: Flow
 
       {!b.archived ? (
         <div className="mt-auto flex gap-2 pt-4">
-          <button type="button" className="btn btn-primary btn-sm flex-1" aria-label={`Anotar ingreso de ${b.name}`} onClick={() => openSheet({ kind: 'tx', draft: { type: 'income', ...(incomeCat ? { categoryId: incomeCat.id } : {}) } })}>
+          <button type="button" className="btn btn-soft btn-sm flex-1" aria-label={`Anotar ingreso de ${b.name}`} onClick={() => openSheet({ kind: 'tx', draft: { type: 'income', ...(incomeCat ? { categoryId: incomeCat.id } : {}) } })}>
             Anotar ingreso
           </button>
           <button type="button" className="btn btn-soft btn-sm flex-1" aria-label={`Anotar gasto de ${b.name}`} onClick={() => openSheet({ kind: 'tx', draft: { type: 'expense', ...(expenseCat ? { categoryId: expenseCat.id } : {}) } })}>

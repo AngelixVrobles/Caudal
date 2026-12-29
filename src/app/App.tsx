@@ -7,6 +7,7 @@ import { useThemeSync } from './theme'
 import { Logo } from '../ui/Logo'
 import { Toaster, toast } from '../ui/toast'
 import { Confirm, type ConfirmReq } from '../ui/Confirm'
+import { useFadeMore } from '../ui/useFadeMore'
 import { Sheets } from '../features/Sheets'
 import { DictationSetup } from '../features/Dictation'
 import { DesktopBridge, installDesktop, useDesktop } from '../features/desktop'
@@ -129,7 +130,7 @@ function useWindowOptions() {
   return { dk, full, canFull: canFullscreen() && !dk.inApp }
 }
 
-const sideItem = 'flex min-h-[40px] items-center gap-3 rounded-full px-3.5 text-[14px] text-mute hover:bg-surface hover:text-ink'
+const sideItem = 'flex min-h-[40px] short:min-h-[36px] items-center gap-3 rounded-full px-3.5 text-[14px] text-mute hover:bg-surface hover:text-ink'
 
 function Sidebar({ route }: { route: Route }) {
   const ui = useUI()
@@ -138,12 +139,14 @@ function Sidebar({ route }: { route: Route }) {
   const { dk, full, canFull } = useWindowOptions()
   const d = dk.d
   const navRef = useRef<HTMLElement>(null)
-  // On a short screen the list scrolls: keep the section you are in where you can see it.
+  // The sections share the height there is. On a screen too low for all of them the list scrolls: keep the one you are in
+  // where you can see it.
+  useFadeMore(navRef)
   useEffect(() => {
     navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
   }, [route])
   return (
-    <aside className="fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col border-r border-divider bg-canvas px-3 py-5 lg:flex" aria-label="Barra lateral">
+    <aside className="fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col border-r border-divider bg-canvas px-3 py-5 short:py-3 lg:flex" aria-label="Barra lateral">
       <div className="mx-2 flex items-center justify-between">
         <button type="button" onClick={() => go('inicio')} className="flex items-center rounded-full" aria-label="Caudal, ir a Inicio">
           <Logo size={30} word />
@@ -162,14 +165,14 @@ function Sidebar({ route }: { route: Route }) {
           </button>
         ) : null}
       </div>
-      <button type="button" className="btn btn-primary mx-1 mt-6" onClick={addTx}>
+      <button type="button" className="btn btn-primary mx-1 mt-6 short:mt-3" onClick={addTx}>
         <Plus size={18} aria-hidden="true" /> Agregar movimiento
       </button>
       <button
         type="button"
         onClick={search}
         aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}
-        className="mx-1 mt-3 flex min-h-[44px] items-center gap-2 rounded-[12px] bg-surface px-3 text-left text-[14px] text-mute transition-colors hover:bg-raised"
+        className="mx-1 mt-3 flex min-h-[44px] short:mt-2 short:min-h-[40px] items-center gap-2 rounded-[12px] bg-surface px-3 text-left text-[14px] text-mute transition-colors hover:bg-raised"
       >
         <Search size={17} aria-hidden="true" />
         <span className="flex-1 truncate whitespace-nowrap">Buscar o anotar</span>
@@ -177,17 +180,17 @@ function Sidebar({ route }: { route: Route }) {
           {isMac ? '⌘K' : 'Ctrl K'}
         </span>
       </button>
-      <nav ref={navRef} aria-label="Secciones" className="-mx-1 mt-5 flex-1 overflow-y-auto overscroll-contain px-1">
-        <ul className="flex flex-col gap-0.5">
+      <nav ref={navRef} aria-label="Secciones" className="fade-more -mx-1 mt-5 short:mt-3 flex flex-1 flex-col overflow-y-auto overscroll-contain px-1">
+        <ul className="flex shrink-0 grow flex-col">
           {NAV.map((n) => {
             const on = route === n.id
             return (
-              <li key={n.id}>
+              <li key={n.id} className="flex max-h-[46px] flex-[1_0_36px] py-px">
                 <a
                   href={`#${n.id}`}
                   aria-current={on ? 'page' : undefined}
                   title={n.hint}
-                  className={`flex min-h-[44px] items-center gap-3 rounded-full px-3.5 text-[15px] transition-colors [@media(max-height:820px)]:min-h-[38px] ${on ? 'bg-raised font-semibold text-ink' : 'text-mute hover:bg-surface hover:text-ink'}`}
+                  className={`flex flex-1 items-center gap-3 rounded-full px-3.5 text-[15px] transition-colors ${on ? 'bg-raised font-semibold text-ink' : 'text-mute hover:bg-surface hover:text-ink'}`}
                 >
                   <n.icon size={20} aria-hidden="true" strokeWidth={on ? 2.2 : 1.9} />
                   {n.label}
@@ -197,7 +200,7 @@ function Sidebar({ route }: { route: Route }) {
           })}
         </ul>
       </nav>
-      <div className="mt-4 flex flex-col gap-1 border-t border-divider pt-4">
+      <div className="mt-4 short:mt-0 flex flex-col gap-1 border-t border-divider pt-4 short:pt-2">
         <button type="button" onClick={togglePrivacy} aria-pressed={ui.privacy} aria-keyshortcuts="P" className={sideItem}>
           {ui.privacy ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
           Ocultar montos

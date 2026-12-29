@@ -24,6 +24,22 @@ function startRange(f: TxFilter, today: ISODate, startDay: number): Period | nul
   return periodFor(today, startDay)
 }
 
+/** What can be picked in a filter: what is in use, then what is archived. */
+function Options({ items: [live, old] }: { items: { id: string; name: string }[][] }) {
+  const list = (xs: { id: string; name: string }[]) =>
+    xs.map((x) => (
+      <option key={x.id} value={x.id}>
+        {x.name}
+      </option>
+    ))
+  return (
+    <>
+      {list(live)}
+      {old.length ? <optgroup label="Archivadas">{list(old)}</optgroup> : null}
+    </>
+  )
+}
+
 export function Movimientos() {
   const data = useData()
   const { ctx, today } = useDerived()
@@ -43,7 +59,8 @@ export function Movimientos() {
   const [busy, setBusy] = useState(false)
 
   const nq = norm(q.trim())
-  const qAmount = /^\$?\s*[\d.,]+$/.test(q.trim()) ? parseAmount(q) : null
+  // «250», «$250» or «RD$ 1,250» also looks for that exact amount.
+  const qAmount = /^(?:[a-z]{2,3})?\s*[$€£]?\s*\d[\d.,]*$/i.test(q.trim()) ? parseAmount(q) : null
   const list: Tx[] = []
   for (const t of data.txs) {
     if (range && (t.date < range.start || t.date > range.end)) continue
@@ -52,7 +69,9 @@ export function Movimientos() {
     if (categoryId && t.categoryId !== categoryId && !t.splits?.some((x) => x.categoryId === categoryId)) continue
     if (uncat && (t.type === 'transfer' || t.type === 'adjust' || t.categoryId || t.splits?.length)) continue
     if (nq) {
-      const hay = norm(`${t.payee} ${t.note ?? ''} ${(t.tags ?? []).map((x) => `#${x}`).join(' ')} ${ctx.cat.get(t.categoryId ?? '')?.name ?? ''}`)
+      const names = [t.categoryId, ...(t.splits ?? []).map((x) => x.categoryId)].map((id) => ctx.cat.get(id ?? '')?.name ?? '')
+      const accs = [t.accountId, t.toAccountId].map((id) => ctx.acc.get(id ?? '')?.name ?? '')
+      const hay = norm([t.payee, t.note ?? '', ...(t.tags ?? []).map((x) => `#${x}`), ...names, ...accs].join(' '))
       if (!hay.includes(nq) && !(qAmount !== null && Math.abs(t.amount) === qAmount)) continue
     }
     list.push(t)
@@ -118,8 +137,9 @@ export function Movimientos() {
     if (m) toast(m.text, { tone: m.tone })
   }
 
-  const live = data.accounts.filter((a) => !a.archived)
-  const cats = data.categories.filter((c) => !c.archived)
+  // Archived ones keep their movements, so they can still be picked, after the rest.
+  const accs = [data.accounts.filter((a) => !a.archived), data.accounts.filter((a) => a.archived)]
+  const cats = [data.categories.filter((c) => !c.archived), data.categories.filter((c) => c.archived)]
 
   return (
     <div>
@@ -182,19 +202,11 @@ export function Movimientos() {
             <span className="mx-1 h-6 w-px shrink-0 bg-line" aria-hidden="true" />
             <select className="chip shrink-0 pr-2" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} aria-label="Filtrar por categoría">
               <option value="">Todas las categorías</option>
-              {cats.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
+              <Options items={cats} />
             </select>
             <select className="chip shrink-0 pr-2" value={accountId} onChange={(e) => setAccountId(e.target.value)} aria-label="Filtrar por cuenta">
               <option value="">Todas las cuentas</option>
-              {live.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
+              <Options items={accs} />
             </select>
             <button type="button" className="chip shrink-0" aria-pressed={uncat} onClick={() => setUncat(!uncat)}>
               Sin categoría
@@ -208,14 +220,14 @@ export function Movimientos() {
         </div>
       </div>
 
-      <div className="mb-4 grid grid-cols-3 gap-2">
-        <Stat label="Ingresos">
+      <div className="card-tight mb-4 grid grid-cols-3 gap-3 sm:gap-6">
+        <Stat bare label="Ingresos">
           <Money cents={income} className="text-pos" decimals="never" />
         </Stat>
-        <Stat label="Gastos">
+        <Stat bare label="Gastos">
           <Money cents={expense} decimals="never" />
         </Stat>
-        <Stat label="Neto">
+        <Stat bare label="Neto">
           <Money cents={income - expense} sign className={income - expense < 0 ? 'text-neg' : ''} decimals="never" />
         </Stat>
       </div>
@@ -237,7 +249,7 @@ export function Movimientos() {
       {groups.length ? (
         <div className="card px-3 py-2 sm:px-4 sm:py-3">
           {groups.map((g) => (
-            <section key={g.date} aria-label={fmtRelDay(g.date, s.locale, today)} className={groups.length > 20 ? 'cv-auto' : undefined}>
+            <section key={g.date} aria-label={fmtRelDay(g.date, s.locale, today)} className={groups.length > 20 ? 'cv-auto' : undefined} style={groups.length > 20 ? { containIntrinsicSize: `auto ${36 + g.items.length * 64}px` } : undefined}>
               <div className="sticky top-[calc(var(--topbar,0px))] z-[1] flex items-center justify-between bg-surface px-1 pb-1 pt-3">
                 <h3 className="text-[13px] font-semibold uppercase tracking-wide text-mute">
                   {fmtRelDay(g.date, s.locale, today)}

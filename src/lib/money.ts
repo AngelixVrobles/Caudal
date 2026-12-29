@@ -78,7 +78,7 @@ export function fmtMoney(cents: number, currency: string, locale: string, o: Fmt
   const whole = Math.round(value) === value
   const showDec = dec > 0 && (mode === 'always' || (mode === 'auto' && !whole))
   const opts: Intl.NumberFormatOptions = o.compact
-    ? { style: 'currency', currency, notation: 'compact', maximumFractionDigits: 1 }
+    ? { style: 'currency', currency, notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits: 1 }
     : {
         style: 'currency',
         currency,
@@ -86,6 +86,8 @@ export function fmtMoney(cents: number, currency: string, locale: string, o: Fmt
         maximumFractionDigits: showDec ? dec : 0,
       }
   let out = nf(locale, opts).format(Math.abs(value))
+  // In Spanish some browsers write «9.8 K» but «12 k»: one way, always.
+  if (o.compact && locale.startsWith('es')) out = out.replace(/(\d\s?)K$/, '$1k')
   if (value < 0 && Math.abs(value) >= 0.005) out = MINUS + out
   else if (o.sign && value > 0) out = '+' + out
   return out

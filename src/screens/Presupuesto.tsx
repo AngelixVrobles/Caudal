@@ -140,6 +140,8 @@ function FlexView({ p, isCurrent }: { p: Period; isCurrent: boolean }) {
   const [val, setVal] = useState<number | null>(s.flexBudget ?? (sts.flexBudget || null))
   const flexBudget = isCurrent ? sts.flexBudget : (s.flexBudget ?? 0)
   const flexSpent = plan.flexSpent
+  const limited = isCurrent ? sts.basis === 'plan' : flexBudget > 0
+  const over = limited && flexSpent > flexBudget
   const share = elapsedShare(p, ctx.today)
   const suggested = avg.ownExpense > 0 ? niceRound(Math.max(0, avg.ownExpense - (avg.byCat.get('vivienda') ?? 0) - sumFixed(ctx, avg.byCat))) : 0
   const flexCats = [...sum.byCat.entries()]
@@ -156,32 +158,32 @@ function FlexView({ p, isCurrent }: { p: Period; isCurrent: boolean }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <section className="card" aria-labelledby="fx-fixed">
+        <section className="card @container" aria-labelledby="fx-fixed">
           <h2 id="fx-fixed" className="eyebrow">
             Pagos fijos
           </h2>
-          <BigMoney cents={plan.billsPaid + plan.billsUpcoming} className="mt-2 block text-[32px]" decimals={false} />
+          <BigMoney fit cents={plan.billsPaid + plan.billsUpcoming} className="mt-2 block [--max:32px]" decimals={false} />
           <p className="mt-1 text-sm text-mute">
             <Money cents={plan.billsPaid} /> pagados · <Money cents={plan.billsUpcoming} /> por pagar
           </p>
         </section>
-        <section className="card" aria-labelledby="fx-save">
+        <section className="card @container" aria-labelledby="fx-save">
           <h2 id="fx-save" className="eyebrow">
             Ahorro para metas
           </h2>
-          <BigMoney cents={plan.savingsPlan} className="mt-2 block text-[32px]" decimals={false} />
+          <BigMoney fit cents={plan.savingsPlan} className="mt-2 block [--max:32px]" decimals={false} />
           <p className="mt-1 text-sm text-mute">
             <Money cents={plan.savingsDone} /> aportados este periodo
           </p>
         </section>
-        <section className="card" aria-labelledby="fx-flex">
+        <section className="card @container" aria-labelledby="fx-flex">
           <div className="flex items-start justify-between gap-2">
             <h2 id="fx-flex" className="eyebrow">
               Flexible
             </h2>
             {!edit ? (
               <button type="button" className="link text-sm" onClick={() => setEdit(true)}>
-                Cambiar límite
+                {limited ? 'Cambiar límite' : 'Poner límite'}
               </button>
             ) : null}
           </div>
@@ -207,13 +209,25 @@ function FlexView({ p, isCurrent }: { p: Period; isCurrent: boolean }) {
             </div>
           ) : (
             <>
-              <BigMoney cents={Math.max(0, flexBudget - flexSpent)} className={`mt-2 block text-[32px] ${flexSpent > flexBudget ? 'text-neg' : ''}`} decimals={false} />
+              <BigMoney fit cents={limited ? Math.abs(flexBudget - flexSpent) : flexSpent} className={`mt-2 block [--max:32px] ${over ? 'text-neg' : ''}`} decimals={false} />
               <p className="mt-1 text-sm text-mute">
-                libres de <Money cents={flexBudget} /> · gastado <Money cents={flexSpent} />
+                {!limited ? (
+                  'gastado, sin un límite'
+                ) : over ? (
+                  <>
+                    de más · gastaste <Money cents={flexSpent} /> de <Money cents={flexBudget} />
+                  </>
+                ) : (
+                  <>
+                    libres de <Money cents={flexBudget} /> · gastado <Money cents={flexSpent} />
+                  </>
+                )}
               </p>
-              <div className="mt-3">
-                <Meter value={flexSpent} max={flexBudget} tone={flexSpent > flexBudget ? 'neg' : 'brand'} marker={isCurrent ? share : undefined} label="Gasto flexible" />
-              </div>
+              {limited ? (
+                <div className="mt-3">
+                  <Meter value={flexSpent} max={flexBudget} tone={over ? 'neg' : 'brand'} marker={isCurrent ? share : undefined} label="Gasto flexible" />
+                </div>
+              ) : null}
             </>
           )}
         </section>
@@ -231,7 +245,7 @@ function FlexView({ p, isCurrent }: { p: Period; isCurrent: boolean }) {
                     <Tile icon={c!.icon} color={c!.color} size={36} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">{c!.name}</span>
-                      <span className="block text-[13px] text-mute">{a > 0 ? (isCurrent ? `Promedio mensual ${money(a, { decimals: 'never' })}` : `${diff >= 0 ? '+' : ''}${fmtPct(diff, s.locale)} vs. promedio`) : 'Sin historial'}</span>
+                      <span className="block text-[13px] text-mute">{a > 0 ? (isCurrent ? `Promedio ${money(a, { decimals: 'never' })}` : `${diff >= 0 ? '+' : ''}${fmtPct(diff, s.locale)} vs. promedio`) : 'Sin historial'}</span>
                     </span>
                     <Money cents={v} className="font-semibold" />
                   </button>
@@ -407,11 +421,11 @@ export function Presupuesto() {
               <span className={`grid h-12 w-12 place-items-center rounded-full ${toAssign === 0 ? 'text-pos' : toAssign > 0 ? 'text-warn' : 'text-neg'}`} style={{ background: `color-mix(in oklab, var(--c-${toAssign === 0 ? 'pos' : toAssign > 0 ? 'warn' : 'neg'}) 16%, transparent)` }}>
                 {toAssign === 0 ? <CircleCheck size={24} aria-hidden="true" /> : <TriangleAlert size={24} aria-hidden="true" />}
               </span>
-              <div className="flex-1">
+              <div className="@container flex-1">
                 <h2 id="zb-t" className="eyebrow">
                   Por asignar
                 </h2>
-                <BigMoney cents={toAssign} className={`text-[34px] ${toAssign < 0 ? 'text-neg' : ''}`} decimals={false} />
+                <BigMoney fit cents={toAssign} className={`[--max:34px] ${toAssign < 0 ? 'text-neg' : ''}`} decimals={false} />
                 <p className="text-sm text-mute">
                   {toAssign === 0 ? 'Cada peso tiene una tarea. Así se hace.' : toAssign > 0 ? 'Asígnalo a una categoría o a una meta.' : 'Asignaste más de lo que vas a recibir.'} Ingreso <Money cents={plan.plannedIncome} />
                   {plan.bizCosts ? (

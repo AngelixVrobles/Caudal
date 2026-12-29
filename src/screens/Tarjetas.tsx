@@ -46,7 +46,7 @@ function Ask({ c, dual }: { c: CardState; dual: boolean }) {
         {title}
         {where}
       </div>
-      <BigMoney cents={c.left} currency={c.currency} className="mt-1.5 block text-[length:clamp(26px,13cqi,40px)]" />
+      <BigMoney cents={c.left} currency={c.currency} fit className="mt-1.5 block [--max:40px]" />
       <p className="mt-1.5 text-sm text-mute">
         {c.minLeft > 0 ? (
           <>

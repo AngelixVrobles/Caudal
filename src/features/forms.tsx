@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Archive, ArchiveRestore, Scale, Trash2 } from 'lucide-react'
-import type { Account, AccountType, Budget, Business, Category, ColorKey, Goal, GoalKind, ListDoc, Recurring, Tx } from '../data/types'
+import type { Account, AccountType, Budget, Business, Category, ColorKey, Contribution, Goal, GoalKind, ListDoc, Recurring, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { openSheet, useDerived } from '../app/state'
 import { Sheet } from '../ui/Sheet'
@@ -12,10 +12,12 @@ import { focusError } from '../ui/focus'
 import { toast } from '../ui/toast'
 import { ACCOUNT_TYPES, accountTypeInfo, FLEX_LABEL, FREQ_LABEL, GOAL_COLORS, GROUP_LABEL, isDebtType } from '../data/defaults'
 import { CURRENCIES } from '../lib/money'
-import { addDays, addMonths, fmtDay, fmtPeriod, type ISODate } from '../lib/dates'
+import { addDays, addMonths, fmtDay, fmtOn, fmtPeriod, type ISODate } from '../lib/dates'
 import { norm, uid } from '../lib/text'
-import { averages, budgetAmount, goalMonthly, goalSaved, niceRound } from '../engine/finance'
-import { monthlyEquivalent } from '../engine/recurring'
+import { averages, between, budgetAmount, goalMonthly, goalSaved, niceRound, recurringCurrency } from '../engine/finance'
+import { transferName, transferOf, withContribution, withoutContribution, withTransfers } from '../engine/goals'
+import { defaultAccount } from '../engine/parse'
+import { confirmOccurrence, monthlyEquivalent } from '../engine/recurring'
 import type { Freq } from '../data/types'
 import { CardSheet } from './CardSheets'
 
@@ -162,7 +164,7 @@ function PlainAccountSheet({ account, type: startType = 'checking', onClose, onD
           </div>
         ) : null}
         <Field label="Nombre" htmlFor={`${fid}-n`} error={nameErr}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Popular débito, Efectivo, Qik…" maxLength={40} autoFocus={!account} data-autofocus={!account ? '' : undefined} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Popular débito, Efectivo, Qik…" maxLength={40} aria-invalid={!!nameErr || undefined} autoFocus={!account} data-autofocus={!account ? '' : undefined} />
         </Field>
         <fieldset>
           <legend className="label">Tipo</legend>
@@ -276,6 +278,8 @@ const GOAL_KINDS: { id: GoalKind; label: string; icon: string }[] = [
 
 export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
   const data = useData()
+  // Its contributions as they are now, also those another device sent while this was open.
+  const now = data.goals.find((g) => g.id === goal?.id) ?? goal
   const { ctx, today } = useDerived()
   const money = useMoney()
   const fid = useId()
@@ -317,7 +321,7 @@ export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
 
   const save = () => {
     setTried(true)
-    if (errs.name || errs.target || !target) return
+    if (errs.name || errs.target || !target) return focusError()
     const g: Goal = {
       id: goal?.id ?? uid(),
       name: name.trim().slice(0, 48),
@@ -325,7 +329,7 @@ export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
       target,
       icon,
       color,
-      contributions: goal?.contributions ?? (initial ? [{ id: uid(8), date: today, amount: initial, note: 'Saldo inicial' }] : []),
+      contributions: now ? withTransfers(now, data.txs).contributions : (initial ? [{ id: uid(8), date: today, amount: initial, note: 'Saldo inicial' }] : []),
       order: goal?.order ?? nextOrder(data.goals),
       createdAt: goal?.createdAt ?? Date.now(),
     }
@@ -333,22 +337,23 @@ export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
     if (monthly) g.monthly = monthly
     if (accountId) g.accountId = accountId
     if (goal?.archived) g.archived = true
+    if (now?.dropped?.length) g.dropped = now.dropped
     store.upsert('goals', g)
     toast(goal ? 'Meta actualizada' : 'Meta creada')
     onDone()
   }
   const archive = () => {
-    if (!goal) return
-    const next: Goal = { ...goal, archived: !goal.archived }
+    if (!now) return
+    const next: Goal = { ...now, archived: !now.archived }
     if (!next.archived) delete next.archived
     store.upsert('goals', next)
-    toast(next.archived ? 'Meta archivada' : 'Meta restaurada', { action: { label: 'Deshacer', run: () => store.upsert('goals', goal) } })
+    toast(next.archived ? 'Meta archivada' : 'Meta restaurada', { action: { label: 'Deshacer', run: () => store.upsert('goals', now) } })
     onDone()
   }
   const del = () => {
-    if (!goal) return
-    store.remove('goals', goal.id)
-    toast('Meta eliminada', { action: { label: 'Deshacer', run: () => store.upsert('goals', goal) } })
+    if (!now) return
+    store.remove('goals', now.id)
+    toast('Meta eliminada', { action: { label: 'Deshacer', run: () => store.upsert('goals', now) } })
     onDone()
   }
 
@@ -388,7 +393,7 @@ export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
           </div>
         </fieldset>
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Viaje a Samaná…" maxLength={48} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Viaje a Samaná…" maxLength={48} aria-invalid={(tried && !!errs.name) || undefined} />
         </Field>
         <Field
           label="Meta"
@@ -405,7 +410,7 @@ export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
             ) : undefined
           }
         >
-          <AmountInput id={`${fid}-t`} value={target} onChange={setTarget} large />
+          <AmountInput id={`${fid}-t`} value={target} onChange={setTarget} large ariaInvalid={tried && !!errs.target} />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Fecha objetivo (opcional)" htmlFor={`${fid}-d`}>
@@ -435,8 +440,12 @@ export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
   )
 }
 
-export function ContributeSheet({ goal, onClose, onDone }: { goal: Goal } & Ends) {
+const HISTORY = 5
+
+export function ContributeSheet({ goal: opened, onClose, onDone }: { goal: Goal } & Ends) {
   const data = useData()
+  // As it is now: contributions can be taken out of it from here.
+  const goal = data.goals.find((g) => g.id === opened.id) ?? opened
   const { ctx, today } = useDerived()
   const money = useMoney()
   const fid = useId()
@@ -445,37 +454,47 @@ export function ContributeSheet({ goal, onClose, onDone }: { goal: Goal } & Ends
   const [amount, setAmount] = useState<number | null>(goalMonthly(goal, today) || null)
   const [date, setDate] = useState<ISODate>(today)
   const [note, setNote] = useState('')
-  const linked = goal.accountId ? ctx.acc.get(goal.accountId) : undefined
-  const sources = data.accounts.filter((a) => !a.archived && a.liquid && a.id !== goal.accountId)
+  // Money moves only between accounts whose exchange rate is known.
+  const known = (a: Account) => a.currency === ctx.s.baseCurrency || !!ctx.s.rates[a.currency]
+  const its = ctx.acc.get(goal.accountId ?? '')
+  const linked = its && known(its) ? its : undefined
+  const sources = data.accounts.filter((a) => !a.archived && a.liquid && a.id !== goal.accountId && known(a))
   const [fromId, setFromId] = useState<string | undefined>(linked ? sources[0]?.id : undefined)
   const [tried, setTried] = useState(false)
+  const [all, setAll] = useState(false)
   const err = !amount ? 'Escribe un monto.' : dir === 'out' && amount > saved ? `Solo hay ${money(saved)} en esta meta.` : ''
+  const other = ctx.acc.get(fromId ?? '')
+  // The goal is counted in the main currency; each account moves its own.
+  const moved = (cur: string) => between(ctx, amount ?? 0, ctx.s.baseCurrency, cur)
+  const history = [...goal.contributions].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (b.at ?? 0) - (a.at ?? 0)))
+  const latest = () => store.data.goals.find((g) => g.id === goal.id) ?? goal
 
   const save = () => {
     setTried(true)
-    if (err || !amount) return
+    if (err || !amount) return focusError()
     const signed = dir === 'in' ? amount : -amount
-    const next: Goal = { ...goal, contributions: [...goal.contributions, { id: uid(8), date, amount: signed, ...(note.trim() ? { note: note.trim().slice(0, 120) } : {}) }] }
     let tx: Tx | undefined
-    if (linked && fromId) {
-      tx = {
-        id: uid(),
-        date,
-        amount,
-        type: 'transfer',
-        accountId: dir === 'in' ? fromId : linked.id,
-        toAccountId: dir === 'in' ? linked.id : fromId,
-        payee: dir === 'in' ? `Ahorro: ${goal.name}` : `Retiro: ${goal.name}`,
-        source: 'manual',
-        createdAt: Date.now(),
-      }
+    if (linked && other) {
+      const [out, into] = dir === 'in' ? [other, linked] : [linked, other]
+      tx = { id: uid(), date, amount: moved(out.currency), type: 'transfer', accountId: out.id, toAccountId: into.id, payee: transferName(goal, dir === 'out'), source: 'manual', createdAt: Date.now() }
+      if (into.currency !== out.currency) tx.toAmount = moved(into.currency)
     }
+    const next = withContribution(goal, { date, amount: signed, ...(note.trim() ? { note: note.trim().slice(0, 120) } : {}), ...(tx ? { txId: tx.id } : {}) })
+    const added = next.contributions[next.contributions.length - 1].id
     store.bulk({ lists: [{ kind: 'goals', item: next }], txs: tx ? [tx] : [] })
     const done = saved < goal.target && saved + signed >= goal.target
     toast(done ? `¡Completaste «${goal.name}»!` : dir === 'in' ? `Aportaste ${money(amount)}` : `Retiraste ${money(amount)}`, {
-      action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'goals', item: goal }], removeTxs: tx ? [tx] : [] }) },
+      action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'goals', item: withoutContribution(latest(), added) }], removeTxs: tx ? [tx] : [] }) },
     })
     onDone()
+  }
+
+  const drop = ({ id, ...c }: Contribution) => {
+    const t = transferOf(data.txs, goal, { id, ...c })
+    store.bulk({ lists: [{ kind: 'goals', item: withoutContribution(goal, id) }], removeTxs: t ? [t] : [] })
+    toast(`${c.amount < 0 ? 'Retiro' : 'Aporte'} eliminado${t ? ', y su transferencia' : ''}`, {
+      action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'goals', item: withContribution(latest(), c) }], txs: t ? [t] : [] }) },
+    })
   }
 
   return (
@@ -491,10 +510,18 @@ export function ContributeSheet({ goal, onClose, onDone }: { goal: Goal } & Ends
           ]}
         />
         <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? err : undefined}>
-          <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} large autoFocus />
+          <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} large autoFocus ariaInvalid={tried && !!err} />
         </Field>
         {linked ? (
-          <Field label={dir === 'in' ? `Mover desde (a ${linked.name})` : `Regresar a (desde ${linked.name})`} htmlFor={`${fid}-f`} hint="Registra la transferencia entre tus cuentas al mismo tiempo.">
+          <Field
+            label={dir === 'in' ? `Mover desde (a ${linked.name})` : `Regresar a (desde ${linked.name})`}
+            htmlFor={`${fid}-f`}
+            hint={
+              other && amount && other.currency !== ctx.s.baseCurrency
+                ? `${dir === 'in' ? 'Salen' : 'Llegan'} ${money(moved(other.currency), { currency: other.currency })}, a la tasa que tienes en Ajustes.`
+                : 'Registra la transferencia entre tus cuentas al mismo tiempo.'
+            }
+          >
             <AccountSelect id={`${fid}-f`} value={fromId} onChange={setFromId} accounts={sources} allowNone noneLabel="No registrar transferencia" />
           </Field>
         ) : null}
@@ -506,24 +533,31 @@ export function ContributeSheet({ goal, onClose, onDone }: { goal: Goal } & Ends
             <input id={`${fid}-n`} className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={120} />
           </Field>
         </div>
-        {goal.contributions.length ? (
-          <div>
-            <div className="label">Historial</div>
+        {history.length ? (
+          <section aria-labelledby={`${fid}-h`}>
+            <h3 id={`${fid}-h`} className="label mb-0">
+              Historial
+            </h3>
             <ul className="divide-y divide-divider">
-              {[...goal.contributions]
-                .sort((a, b) => (a.date < b.date ? 1 : -1))
-                .slice(0, 6)
-                .map((c) => (
-                  <li key={c.id} className="flex justify-between gap-3 py-2 text-sm">
-                    <span className="text-mute">
-                      {fmtDay(c.date, ctx.s.locale)}
-                      {c.note ? ` · ${c.note}` : ''}
-                    </span>
-                    <Money cents={c.amount} sign tone={c.amount < 0 ? 'neg' : 'none'} />
-                  </li>
-                ))}
+              {(all ? history : history.slice(0, HISTORY)).map((c) => (
+                <li key={c.id} className="flex items-center gap-2 text-sm">
+                  <span className="flex-1 py-1 text-mute">
+                    {fmtDay(c.date, ctx.s.locale)}
+                    {c.note ? ` · ${c.note}` : ''}
+                  </span>
+                  <Money cents={c.amount} sign tone={c.amount < 0 ? 'neg' : 'none'} />
+                  <button type="button" className="icon-btn -mr-3 text-mute hover:text-neg" onClick={() => drop(c)} aria-label={`Eliminar ${c.amount < 0 ? 'el retiro' : 'el aporte'} de ${money(Math.abs(c.amount))} del ${fmtDay(c.date, ctx.s.locale)}`}>
+                    <Trash2 size={17} aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
             </ul>
-          </div>
+            {history.length > HISTORY && !all ? (
+              <button type="button" className="link mt-2 text-sm" onClick={() => setAll(true)}>
+                Ver los {history.length}
+              </button>
+            ) : null}
+          </section>
         ) : null}
       </div>
     </Sheet>
@@ -533,6 +567,74 @@ export function ContributeSheet({ goal, onClose, onDone }: { goal: Goal } & Ends
 // --- Recurring ---------------------------------------------------------------------------------
 
 const FREQS = Object.keys(FREQ_LABEL) as Freq[]
+
+/** Records a scheduled payment as it really was: another amount, another day or another account. */
+export function ConfirmSheet({ rec, onClose, onDone }: { rec: Recurring } & Ends) {
+  const data = useData()
+  const { ctx, today } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const income = rec.type === 'income'
+  const planned = recurringCurrency(ctx, rec)
+  const [accountId, setAccountId] = useState<string | undefined>(rec.accountId && ctx.acc.has(rec.accountId) ? rec.accountId : defaultAccount(data, today, rec.type))
+  const acc = ctx.acc.get(accountId ?? '')
+  const currency = acc?.currency ?? planned
+  const usual = between(ctx, rec.amount, planned, currency)
+  // Until an amount is typed, it is the usual one in the currency of the account chosen.
+  const [typed, setTyped] = useState<number | null | undefined>()
+  const amount = typed === undefined ? usual : typed
+  // Paid ahead of time, it was today.
+  const [date, setDate] = useState<ISODate>(rec.nextDate < today ? rec.nextDate : today)
+  // A subscription that charges something else has changed its price; a bill like the power just varies.
+  const [stays, setStays] = useState(rec.subscription)
+  const [tried, setTried] = useState(false)
+  const errs = { amount: !amount || amount <= 0 ? 'Escribe un monto mayor que cero.' : '', account: !acc ? 'Elige una cuenta.' : '' }
+  const changed = !!amount && amount !== usual
+
+  const save = () => {
+    setTried(true)
+    if (errs.amount || errs.account || !amount || !acc) return focusError()
+    const { tx, next } = confirmOccurrence(rec, rec.nextDate, changed && stays ? between(ctx, amount, currency, planned) : rec.amount, acc.id)
+    tx.amount = amount
+    tx.date = date
+    store.bulk({ txs: [tx], lists: [{ kind: 'recurring', item: next }] })
+    toast(`${rec.name} registrado`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [tx], lists: [{ kind: 'recurring', item: rec }] }) } })
+    onDone(tx.id)
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      guard
+      title={income ? '¿Cuánto llegó?' : '¿Cuánto pagaste?'}
+      subtitle={`${rec.name} · ${money(usual, { currency })} ${income ? 'esperados para' : 'programados para'} ${fmtOn(rec.nextDate, ctx.s.locale, today)}`}
+      footer={<SaveBar onSave={save} label="Registrar" />}
+    >
+      <div className="flex flex-col gap-4">
+        <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? errs.amount : undefined}>
+          <AmountInput id={`${fid}-a`} value={amount} onChange={setTyped} currency={currency} large autoFocus ariaInvalid={tried && !!errs.amount} />
+        </Field>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Fecha" htmlFor={`${fid}-d`}>
+            <input id={`${fid}-d`} type="date" className="input" value={date} max={today} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          </Field>
+          <Field label={income ? 'Llegó a' : 'Salió de'} htmlFor={`${fid}-acc`} error={tried ? errs.account : undefined}>
+            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={setAccountId} accounts={data.accounts} noneLabel="Elige una cuenta" ariaInvalid={tried && !!errs.account} />
+          </Field>
+        </div>
+        {changed ? (
+          <Toggle
+            checked={stays}
+            onChange={setStays}
+            label="Usar este monto desde ahora"
+            description={stays ? 'Los próximos se esperarán con este monto.' : `Es solo por esta vez: el próximo se espera en ${money(usual, { currency })}.`}
+          />
+        ) : null}
+      </div>
+    </Sheet>
+  )
+}
 
 export function RecurringSheet({ rec, draft, onClose, onDone }: { rec?: Recurring; draft?: Partial<Recurring> } & Ends) {
   const data = useData()
@@ -609,6 +711,16 @@ export function RecurringSheet({ rec, draft, onClose, onDone }: { rec?: Recurrin
       }
     >
       <div className="flex flex-col gap-4">
+        {rec?.active ? (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[16px] bg-sunken p-3.5">
+            <p className="text-sm">
+              {rec.type === 'income' ? 'El próximo depósito es' : 'El próximo pago es'} <span className="font-semibold">{fmtOn(rec.nextDate, ctx.s.locale, today)}</span>.
+            </p>
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => openSheet({ kind: 'confirm', rec }, () => onDone())}>
+              {rec.type === 'income' ? 'Ya llegó' : 'Ya lo pagué'}
+            </button>
+          </div>
+        ) : null}
         <Segmented<'expense' | 'income'>
           label="Tipo"
           value={type}
@@ -802,7 +914,7 @@ export function CategorySheet({ category, draft, onClose, onDone }: { category?:
 
   const save = () => {
     setTried(true)
-    if (err) return
+    if (err) return focusError()
     store.ensureCategories()
     const slug = norm(name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'cat'
     const c: Category = {
@@ -863,7 +975,7 @@ export function CategorySheet({ category, draft, onClose, onDone }: { category?:
           />
         ) : null}
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? err : undefined}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus={!category} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} aria-invalid={(tried && !!err) || undefined} autoFocus={!category} data-autofocus={!category ? '' : undefined} />
         </Field>
         {businesses.length ? (
           <Field label="Negocio" htmlFor={`${fid}-b`} hint={biz ? `Lo que ${kind === 'income' ? 'entre' : 'salga'} aquí cuenta en ${biz.name}, no en tu presupuesto personal.` : 'Elige un negocio si esta categoría es de uno de ellos.'}>
@@ -941,7 +1053,7 @@ export function BusinessSheet({ business, onClose, onDone }: { business?: Busine
 
   const save = () => {
     setTried(true)
-    if (err) return
+    if (err) return focusError()
     store.ensureCategories()
     const cats = store.data.categories
     const clean = name.trim().slice(0, 32)
@@ -1043,7 +1155,7 @@ export function BusinessSheet({ business, onClose, onDone }: { business?: Busine
     >
       <div className="flex flex-col gap-4">
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? err : undefined} hint="Por ejemplo: Pollos, Colmado o Páginas web.">
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus={!business} autoComplete="off" />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={32} aria-invalid={(tried && !!err) || undefined} autoFocus={!business} data-autofocus={!business ? '' : undefined} autoComplete="off" />
         </Field>
         <ColorPicker value={color} onChange={setColor} />
         <IconPicker value={icon} color={color} onChange={setIcon} />

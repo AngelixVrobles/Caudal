@@ -134,6 +134,8 @@ export function fmtPeriod(p: Period, locale: string, startDay = 1): string {
   if (startDay === 1) return fmtMonth(p.start, locale)
   return `${fmtDay(p.start, locale, false)} – ${fmtDay(p.end, locale, false)}`
 }
+/** The period without its year, where the year goes without saying: «Diciembre», «15 dic – 14 ene». */
+export const fmtPeriodName = (p: Period, locale: string, startDay = 1) => fmtPeriod(p, locale, startDay).replace(/ \d{4}$/, '')
 
 export function weekdayShort(i: number, locale: string): string {
   // 2024-01-01 was a Monday

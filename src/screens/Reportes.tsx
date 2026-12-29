@@ -138,44 +138,45 @@ export function Reportes() {
           />
         </ChartCard>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <ChartCard
-            title="Ingresos por fuente"
-            sub={comparable ? `Total ${money(sum.income, { decimals: 'never' })} · comparado con los ${n} meses anteriores` : `Total ${money(sum.income, { decimals: 'never' })}`}
-            table={{ head: ['Fuente', 'Ingreso', '% del total'], rows: sourcesRanked.map((x) => [x.c?.name ?? 'Otros ingresos', money(x.v), fmtPct(sum.income ? x.v / sum.income : 0, loc)]) }}
-          >
-            <RankList items={sourcesRanked} total={sum.income} color="var(--c-s3)" fallback="Otros ingresos" comparable={comparable} empty="Sin ingresos en este rango." onOpen={(id) => showTxs({ categoryId: id, from: start, to: end })} />
-          </ChartCard>
-          <ChartCard
-            title="Gasto por categoría"
-            sub={comparable ? `Total ${money(sum.expense, { decimals: 'never' })} · comparado con los ${n} meses anteriores` : `Total ${money(sum.expense, { decimals: 'never' })}`}
-            table={{ head: ['Categoría', 'Gasto', '% del total'], rows: cats.map((x) => [x.c?.name ?? 'Sin categoría', money(x.v), fmtPct(sum.expense ? x.v / sum.expense : 0, loc)]) }}
-          >
-            <RankList items={cats} total={sum.expense} color="var(--c-s1)" fallback="Sin categoría" comparable={comparable} empty="Sin gastos en este rango." onOpen={(id) => showTxs({ categoryId: id, from: start, to: end })} />
-          </ChartCard>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <ChartCard title="Dónde más gastas" sub="Comercios y conceptos" table={{ head: ['Comercio', 'Gasto'], rows: merchants.map(([p, v]) => [p, money(v)]) }}>
-            {merchants.length ? (
-              <ol className="flex flex-col">
-                {merchants.map(([p, v], i) => (
-                  <li key={p}>
-                    <button type="button" className="row-btn py-2.5" onClick={() => showTxs({ q: p })}>
-                      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-raised text-[12px] font-semibold text-mute">{i + 1}</span>
-                      <span className="min-w-0 flex-1 line-clamp-2 wrap-break-word font-medium">{p}</span>
-                      <Money cents={v} className="font-semibold" decimals="never" />
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="text-sm text-mute">Sin gastos en este rango.</p>
-            )}
-          </ChartCard>
-          <ChartCard title="Calendario de gasto" sub="Últimas 12 semanas; más oscuro, más gasto" table={{ head: ['Día', 'Gasto'], rows: [...daily.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 40).map(([d, v]) => [fmtDay(d, loc), money(v)]) }}>
-            <Heatmap start={hmStart} end={today} values={daily} ariaLabel="Gasto diario de las últimas 12 semanas" />
-          </ChartCard>
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-4">
+            <ChartCard
+              title="Gasto por categoría"
+              sub={comparable ? `Total ${money(sum.expense, { decimals: 'never' })} · comparado con los ${n} meses anteriores` : `Total ${money(sum.expense, { decimals: 'never' })}`}
+              table={{ head: ['Categoría', 'Gasto', '% del total'], rows: cats.map((x) => [x.c?.name ?? 'Sin categoría', money(x.v), fmtPct(sum.expense ? x.v / sum.expense : 0, loc)]) }}
+            >
+              <RankList items={cats} total={sum.expense} color="var(--c-s1)" fallback="Sin categoría" comparable={comparable} empty="Sin gastos en este rango." onOpen={(id) => showTxs({ categoryId: id, from: start, to: end })} />
+            </ChartCard>
+            <ChartCard
+              title="Ingresos por fuente"
+              sub={comparable ? `Total ${money(sum.income, { decimals: 'never' })} · comparado con los ${n} meses anteriores` : `Total ${money(sum.income, { decimals: 'never' })}`}
+              table={{ head: ['Fuente', 'Ingreso', '% del total'], rows: sourcesRanked.map((x) => [x.c?.name ?? 'Otros ingresos', money(x.v), fmtPct(sum.income ? x.v / sum.income : 0, loc)]) }}
+            >
+              <RankList items={sourcesRanked} total={sum.income} color="var(--c-s3)" fallback="Otros ingresos" comparable={comparable} empty="Sin ingresos en este rango." onOpen={(id) => showTxs({ categoryId: id, from: start, to: end })} />
+            </ChartCard>
+          </div>
+          <div className="flex min-w-0 flex-col gap-4">
+            <ChartCard title="Dónde más gastas" sub="Comercios y conceptos" table={{ head: ['Comercio', 'Gasto'], rows: merchants.map(([p, v]) => [p, money(v)]) }}>
+              {merchants.length ? (
+                <ol className="flex flex-col">
+                  {merchants.map(([p, v], i) => (
+                    <li key={p}>
+                      <button type="button" className="row-btn py-2.5" onClick={() => showTxs({ q: p, from: start, to: end })}>
+                        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-raised text-[12px] font-semibold text-mute">{i + 1}</span>
+                        <span className="min-w-0 flex-1 line-clamp-2 wrap-break-word font-medium">{p}</span>
+                        <Money cents={v} className="font-semibold" decimals="never" />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="text-sm text-mute">Sin gastos en este rango.</p>
+              )}
+            </ChartCard>
+            <ChartCard title="Calendario de gasto" sub="Últimas 12 semanas; más intenso, más gasto" table={{ head: ['Día', 'Gasto'], rows: [...daily.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 40).map(([d, v]) => [fmtDay(d, loc), money(v)]) }}>
+              <Heatmap start={hmStart} end={today} values={daily} ariaLabel="Gasto diario de las últimas 12 semanas" />
+            </ChartCard>
+          </div>
         </div>
 
         {sankeyOk ? (
@@ -256,15 +257,17 @@ function RankList({ items, total, color, fallback, comparable, empty, onOpen }: 
                     <span className="block h-full rounded-full" style={{ width: `${Math.max(2, (x.v / max) * 100)}%`, background: color }} />
                   </span>
                   <span className="w-[42px] shrink-0 text-right text-[12px] text-mute">{fmtPct(total ? x.v / total : 0, loc)}</span>
-                  <span className="flex w-[54px] shrink-0 items-center justify-end gap-0.5 text-[12px] text-mute">
-                    {d !== null ? (
-                      <>
-                        {d > 0 ? <ArrowUpRight size={13} aria-hidden="true" /> : <ArrowDownRight size={13} aria-hidden="true" />}
-                        <span className="sr-only">{d > 0 ? 'subió' : 'bajó'}</span>
-                        {fmtPct(Math.abs(d), loc)}
-                      </>
-                    ) : null}
-                  </span>
+                  {comparable ? (
+                    <span className="flex w-[54px] shrink-0 items-center justify-end gap-0.5 text-[12px] text-mute">
+                      {d !== null ? (
+                        <>
+                          {d > 0 ? <ArrowUpRight size={13} aria-hidden="true" /> : <ArrowDownRight size={13} aria-hidden="true" />}
+                          <span className="sr-only">{d > 0 ? 'subió' : 'bajó'}</span>
+                          {fmtPct(Math.abs(d), loc)}
+                        </>
+                      ) : null}
+                    </span>
+                  ) : null}
                 </span>
               </span>
             </button>

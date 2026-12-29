@@ -8,7 +8,7 @@ import { Empty, PageHead, SectionHead, Stat, Tile } from '../ui/bits'
 import { Segmented } from '../ui/Field'
 import { toast } from '../ui/toast'
 import { FREQ_SHORT } from '../data/defaults'
-import { diffDays, fmtDay, fmtRelDay } from '../lib/dates'
+import { diffDays, fmtDay, fmtOn, fmtRelDay } from '../lib/dates'
 import { fmtPct } from '../lib/money'
 import { recurringBase, recurringCurrency } from '../engine/finance'
 import { monthlyEquivalent, perYear, priceChanges, recurringFromDetected, type Detected } from '../engine/recurring'
@@ -41,8 +41,8 @@ function RecRow({ r }: { r: Recurring }) {
             ) : null}
             {!r.active ? <span className="badge shrink-0">Pausado</span> : null}
           </span>
-          <span className="block truncate text-[13px] text-mute">
-            {r.active ? `${r.nextDate < today ? 'Venció' : 'Próximo'} ${fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · ${FREQ_SHORT[r.freq]}` : `${FREQ_SHORT[r.freq]} · sin cobros`}
+          <span className="block text-[13px] text-mute">
+            {r.active ? `${r.nextDate < today ? `Venció ${fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()}` : fmtRelDay(r.nextDate, ctx.s.locale, today)} · ${FREQ_SHORT[r.freq]}` : `${FREQ_SHORT[r.freq]} · sin cobros`}
           </span>
         </span>
         <span className="text-right">
@@ -62,6 +62,7 @@ function DetectedCard({ items }: { items: Detected[] }) {
   const data = useData()
   const { ctx } = useDerived()
   const money = useMoney()
+  const [all, setAll] = useState(false)
   if (!items.length) return null
   const ignore = (d: Detected) => {
     if (!data.settings) return
@@ -77,26 +78,31 @@ function DetectedCard({ items }: { items: Detected[] }) {
       <SectionHead id="det-t" title="Encontramos movimientos que se repiten" />
       <p className="-mt-1.5 mb-3 text-sm text-mute">Agrégalos para verlos venir y que «Disponible hoy» los aparte.</p>
       <ul className="divide-y divide-divider">
-        {items.slice(0, 6).map((d) => (
+        {(all ? items : items.slice(0, 3)).map((d) => (
           <li key={d.key} className="flex flex-wrap items-center gap-3 py-3">
             <Tile icon={d.type === 'income' ? 'Banknote' : (ctx.cat.get(d.categoryId ?? '')?.icon ?? 'Repeat')} color={d.type === 'income' ? 'teal' : (ctx.cat.get(d.categoryId ?? '')?.color ?? 'gray')} />
             <div className="min-w-[200px] flex-1">
               <div className="line-clamp-2 wrap-break-word font-medium">{d.name}</div>
               <div className="text-[13px] text-mute">
-                {d.type === 'income' ? '+' : ''}{money(d.amount, { currency: ctx.acc.get(d.accountId)?.currency })} · {FREQ_SHORT[d.freq].toLowerCase()} · {d.count} veces · último {fmtDay(d.last, ctx.s.locale)}
+                {d.type === 'income' ? '+' : ''}{money(d.amount, { currency: ctx.acc.get(d.accountId)?.currency })} · {FREQ_SHORT[d.freq].toLowerCase()} · {d.count} veces · <span className="whitespace-nowrap">último {fmtDay(d.last, ctx.s.locale)}</span>
               </div>
             </div>
-            <div className="flex gap-1.5 max-sm:w-full max-sm:pl-[52px]">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => ignore(d)}>
+            <div className="flex gap-1.5 max-sm:w-full max-sm:pl-[38px]">
+              <button type="button" className="btn btn-ghost btn-sm" aria-label={`Ignorar ${d.name}`} onClick={() => ignore(d)}>
                 Ignorar
               </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => add(d)}>
+              <button type="button" className="btn btn-soft btn-sm" aria-label={`Agregar ${d.name}`} onClick={() => add(d)}>
                 Agregar
               </button>
             </div>
           </li>
         ))}
       </ul>
+      {items.length > 3 && !all ? (
+        <button type="button" className="btn btn-ghost btn-sm mt-2" onClick={() => setAll(true)}>
+          Ver los {items.length}
+        </button>
+      ) : null}
     </section>
   )
 }
@@ -171,7 +177,7 @@ export function Recurrentes() {
                     <Hourglass size={18} aria-hidden="true" />
                   </span>
                   <p className="text-sm">
-                    <span className="font-semibold">La prueba de {r.name} termina {fmtRelDay(r.trialEnds as string, s.locale, today).toLowerCase()}</span>
+                    <span className="font-semibold">La prueba de {r.name} termina {fmtOn(r.trialEnds as string, s.locale, today)}</span>
                     <span className="block text-mute">
                       Después te cobrarán <Money cents={r.amount} currency={recurringCurrency(ctx, r)} />. Cancélala antes si no la usas.
                     </span>

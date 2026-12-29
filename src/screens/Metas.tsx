@@ -50,7 +50,10 @@ function GoalCard({ g }: { g: Goal }) {
         <div className="min-w-0 flex-1">
           <h3 className="line-clamp-2 text-[18px] leading-snug [overflow-wrap:anywhere]">{g.name}</h3>
           <p className="mt-1 text-[15px]">
-            <Money cents={saved} className="font-semibold" /> <span className="text-mute">de</span> <Money cents={g.target} className="text-mute" decimals="never" />
+            <Money cents={saved} className="font-semibold" />{' '}
+            <span className="whitespace-nowrap text-mute">
+              de <Money cents={g.target} decimals="never" />
+            </span>
           </p>
           <p className="mt-1.5">
             {pc.status === 'done' ? (
@@ -84,10 +87,10 @@ function GoalCard({ g }: { g: Goal }) {
               : `Te faltan ${money(left, W)}${monthly ? ` · plan de ${money(monthly, W)} al mes` : ''}`}
       </p>
       <div className="mt-auto flex gap-2 pt-4">
-        <button type="button" className="btn btn-primary btn-sm flex-1" onClick={() => openSheet({ kind: 'contribute', goal: g })}>
+        <button type="button" className="btn btn-soft btn-sm flex-1" onClick={() => openSheet({ kind: 'contribute', goal: g })} aria-label={`${pc.status === 'done' ? 'Mover dinero' : 'Aportar'}: ${g.name}`}>
           {pc.status === 'done' ? 'Mover dinero' : 'Aportar'}
         </button>
-        <button type="button" className="btn btn-soft btn-sm" onClick={() => openSheet({ kind: 'goal', goal: g })} aria-label={`Editar ${g.name}`}>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => openSheet({ kind: 'goal', goal: g })} aria-label={`Editar ${g.name}`}>
           Editar
         </button>
       </div>

@@ -86,11 +86,12 @@ export function PageHead({ title, sub, actions }: { title: string; sub?: ReactNo
   )
 }
 
-export function Stat({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
+/** A figure with its label; `bare`, without a box, for the ones that already sit in a card. */
+export function Stat({ label, children, sub, bare }: { label: string; children: ReactNode; sub?: ReactNode; bare?: boolean }) {
   return (
-    <div className="card-tight @container min-w-0">
+    <div className={`@container min-w-0 ${bare ? '' : 'card-tight'}`}>
       <div className="eyebrow">{label}</div>
-      <div className="mt-1.5 text-[length:clamp(14px,18cqi,22px)] font-semibold leading-tight">{children}</div>
+      <div className="fit mt-1.5 text-[length:clamp(14px,18cqi,22px)] font-semibold leading-tight">{children}</div>
       {sub ? <div className="mt-1 text-[13px] text-mute">{sub}</div> : null}
     </div>
   )

@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import { ChevronDown, Copy, HandCoins, Plus, Trash2, X } from 'lucide-react'
+import { useId, useLayoutEffect, useState } from 'react'
+import { ChevronDown, Copy, HandCoins, Plus, Target, Trash2, X } from 'lucide-react'
 import type { Account, AppData, Category, Split, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { useDerived, openSheet } from '../app/state'
@@ -11,12 +11,12 @@ import { focusError } from '../ui/focus'
 import { toast } from '../ui/toast'
 import { useMoney } from '../ui/Money'
 import { addDays, fmtDay, type ISODate } from '../lib/dates'
-import { convert } from '../lib/money'
 import { merchantKey, norm, uid } from '../lib/text'
 import { mainOf, nextDay } from '../engine/cards'
-import { between } from '../engine/finance'
+import { between, txBase } from '../engine/finance'
 import { defaultAccount, guessCategory } from '../engine/parse'
-import { owedAfterTx } from '../engine/owed'
+import { goalAfterTx, goalLink, withContribution } from '../engine/goals'
+import { owedAfterTx, withPayment } from '../engine/owed'
 import type { Ends } from './forms'
 
 type Kind = 'expense' | 'income' | 'transfer'
@@ -64,7 +64,7 @@ interface SplitRow {
   amount: number | null
 }
 
-export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Partial<Tx> } & Ends) {
+export function TxSheet({ tx, draft, top, onClose, onDone }: { tx?: Tx; draft?: Partial<Tx>; top: boolean } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -73,6 +73,16 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
   const isAdjust = src.type === 'adjust'
   // A loan you made or a payment back: the debt in «Me deben» follows this movement.
   const link = tx ? ctx.owed.get(tx.id) : undefined
+  const paid = link?.r.payments.find((p) => p.id === link.paymentId)
+  // The transfer of a contribution: its goal follows it too.
+  const goal = tx && !link ? goalLink(data.goals, tx) : undefined
+  // Deleted from a window opened over this one (its goal), there is nothing left to edit once that one closes.
+  const here = !!tx && data.txs.some((t) => t.id === tx.id)
+  const [was] = useState(here)
+  const gone = top && was && !here
+  useLayoutEffect(() => {
+    if (gone) onClose()
+  }, [gone, onClose])
   const [kind, setKind] = useState<Kind>(src.type === 'income' || src.type === 'transfer' ? src.type : 'expense')
   const [amount, setAmount] = useState<number | null>(src.amount !== undefined ? Math.abs(src.amount) : null)
   const [adjustSign, setAdjustSign] = useState<1 | -1>((src.amount ?? 0) < 0 ? -1 : 1)
@@ -192,9 +202,18 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
     setTried(true)
     const t = build()
     if (!t) return focusError()
+    // What it is worth in the goal or the debt: the same as before unless the money itself changed, so that no cents are lost to the exchange rate.
+    const worth = (before: number) => (tx && t.amount === tx.amount && t.accountId === tx.accountId ? before : Math.abs(txBase(ctx, t)))
+    if (goal && tx) {
+      const { c } = goal
+      const g = goalAfterTx(goal, { txId: t.id, date: t.date, base: worth(Math.abs(c.amount)) })
+      store.bulk({ removeTxs: [tx], txs: [t], lists: [{ kind: 'goals', item: g }] })
+      toast('Cambios guardados, también en la meta', { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], txs: [tx], lists: [{ kind: 'goals', item: goalAfterTx({ g, c }, { txId: tx.id, date: c.date, base: Math.abs(c.amount) }) }] }) } })
+      onDone(t.id)
+      return
+    }
     if (link && tx) {
-      const acc = ctx.acc.get(t.accountId)
-      const r = owedAfterTx(link, { date: t.date, base: convert(Math.abs(t.amount), acc?.currency ?? ctx.s.baseCurrency, ctx.s.baseCurrency, ctx.s.rates), accountId: t.accountId })
+      const r = owedAfterTx(link, { date: t.date, base: worth(link.role === 'out' ? link.r.amount : (paid?.amount ?? 0)), accountId: t.accountId })
       store.bulk({ removeTxs: [tx], txs: [t], lists: [{ kind: 'receivables', item: r }] })
       toast('Cambios guardados, también en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
       onDone(t.id)
@@ -213,8 +232,17 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
   const del = () => {
     if (!tx) return
     if (link) {
-      store.bulk({ removeTxs: [tx], lists: [{ kind: 'receivables', item: owedAfterTx(link, null) }] })
-      toast(link.role === 'pay' ? 'Pago eliminado: vuelve a contar en lo que te deben' : 'Movimiento eliminado; el préstamo sigue en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
+      const r = owedAfterTx(link, null)
+      store.bulk({ removeTxs: [tx], lists: [{ kind: 'receivables', item: r }] })
+      toast(link.role === 'pay' ? 'Pago eliminado: vuelve a contar en lo que te deben' : 'Movimiento eliminado; el préstamo sigue en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'receivables', item: paid ? withPayment(r, paid) : link.r }] }) } })
+      onDone()
+      return
+    }
+    if (goal) {
+      const { id: _old, ...c } = goal.c
+      const item = goalAfterTx(goal, null)
+      store.bulk({ removeTxs: [tx], lists: [{ kind: 'goals', item }] })
+      toast(`Movimiento eliminado, también de «${goal.g.name}»`, { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'goals', item: withContribution(item, { ...c, txId: tx.id }) }] }) } })
       onDone()
       return
     }
@@ -243,7 +271,7 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
     )
   }
 
-  const title = link?.role === 'out' ? 'Préstamo' : link?.r.kind === 'loan' ? 'Te devolvieron' : isAdjust ? 'Ajuste de saldo' : tx ? 'Editar movimiento' : kind === 'income' ? 'Nuevo ingreso' : kind === 'transfer' ? 'Nueva transferencia' : 'Nuevo gasto'
+  const title = goal ? (goal.c.amount < 0 ? 'Retiro de una meta' : 'Aporte a una meta') : link?.role === 'out' ? 'Préstamo' : link?.r.kind === 'loan' ? 'Te devolvieron' : isAdjust ? 'Ajuste de saldo' : tx ? 'Editar movimiento' : kind === 'income' ? 'Nuevo ingreso' : kind === 'transfer' ? 'Nueva transferencia' : 'Nuevo gasto'
 
   return (
     <Sheet
@@ -258,7 +286,7 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
               <button type="button" className="btn btn-danger btn-sm" onClick={del}>
                 <Trash2 size={16} aria-hidden="true" /> Eliminar
               </button>
-              {!isAdjust && !link ? (
+              {!isAdjust && !link && !goal ? (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={duplicate}>
                   <Copy size={16} aria-hidden="true" /> Duplicar
                 </button>
@@ -290,6 +318,18 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
               </p>
               <button type="button" className="link mt-1 text-sm" onClick={() => openSheet({ kind: 'owed', owed: link.r }, () => onDone())}>
                 Ver la deuda
+              </button>
+            </div>
+          </div>
+        ) : goal ? (
+          <div className="flex items-start gap-3 rounded-[16px] bg-raised p-3.5">
+            <Target size={20} className="mt-0.5 shrink-0 text-mute" aria-hidden="true" />
+            <div className="min-w-0 flex-1 text-sm">
+              <p>
+                {goal.c.amount < 0 ? 'Salió de' : 'Es un aporte a'} «{goal.g.name}». Si lo cambias aquí, también cambia en la meta.
+              </p>
+              <button type="button" className="link mt-1 text-sm" onClick={() => openSheet({ kind: 'contribute', goal: goal.g }, () => onDone())}>
+                Ver la meta
               </button>
             </div>
           </div>
@@ -410,7 +450,7 @@ export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Parti
         {!isAdjust ? (
           <div>
             <button type="button" className="flex min-h-[44px] w-full items-center justify-between text-left font-semibold" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
-              Nota, etiquetas y división
+              {kind === 'transfer' ? 'Nota y etiquetas' : 'Nota, etiquetas y división'}
               <ChevronDown size={18} className={`transition-transform ${moreOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
             </button>
             {moreOpen ? (

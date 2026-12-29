@@ -4,6 +4,7 @@ import { isISODate, monthKey } from '../lib/dates'
 import type { Account, AppData, Budget, Business, Category, Goal, ListDoc, Receivable, Recurring, Rule, Settings, Tx, TxType, Split } from './types'
 import { LIST_DOCS } from './types'
 import { defaultCategories } from './defaults'
+import { mergeGoal } from '../engine/goals'
 import { mergeOwed } from '../engine/owed'
 
 // ---------------------------------------------------------------------------
@@ -176,7 +177,7 @@ class Store {
   private started = false
   onWriteError: WriteErrorHandler | null = null
   /** The web app's device sync: hears every local change, as the patch that made it. */
-  onLocalPatch: ((docId: string, patch: Json) => void) | null = null
+  onLocalPatch: ((docId: string, patch: Json, before: Json | undefined) => void) | null = null
 
   data: AppData = EMPTY
   status: SyncStatus = { mode: 'starting', ready: false, confirmed: false, slow: false, error: null, pending: 0, readOnly: false }
@@ -382,14 +383,19 @@ class Store {
 
   // --- writes ---------------------------------------------------------------
 
+  private writeLocal(docId: string, p: Json) {
+    const before = this.server.get(docId)
+    this.server.set(docId, applyPatch(before ?? {}, p))
+    this.onLocalPatch?.(docId, p, before)
+  }
+
   private patch(docId: string, p: Json) {
     if (this.status.readOnly) {
       this.onWriteError?.('revoked')
       return
     }
     if (this.status.mode === 'local' || this.status.mode === 'starting') {
-      this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
-      this.onLocalPatch?.(docId, p)
+      this.writeLocal(docId, p)
     } else {
       this.queue.set(docId, mergePatch(this.queue.get(docId) ?? {}, p))
     }
@@ -505,10 +511,7 @@ class Store {
     }
     for (const [docId, p] of patches) {
       if (this.status.mode === 'db') this.queue.set(docId, mergePatch(this.queue.get(docId) ?? {}, p))
-      else {
-        this.server.set(docId, applyPatch(this.server.get(docId) ?? {}, p))
-        this.onLocalPatch?.(docId, p)
-      }
+      else this.writeLocal(docId, p)
     }
     this.recompute()
     this.emit()
@@ -538,7 +541,7 @@ class Store {
     } else {
       for (const id of ids) {
         // Sync hears the wipe as a removal of everything the document held.
-        this.onLocalPatch?.(id, withRemovals(this.server.get(id), {}) as Json)
+        this.onLocalPatch?.(id, withRemovals(this.server.get(id), {}) as Json, this.server.get(id))
         this.server.delete(id)
       }
       this.recompute()
@@ -628,7 +631,17 @@ function decodeBudget(id: string, v: unknown): Budget | null {
 function decodeGoal(id: string, v: unknown): Goal | null {
   if (!isPlain(v)) return null
   const g = stripNulls(v) as unknown as Goal
-  return { ...g, id, contributions: Array.isArray(g.contributions) ? g.contributions.filter(isPlain) : [] }
+  const out: Goal = { ...g, id, contributions: Array.isArray(g.contributions) ? g.contributions.filter(isEntry) : [] }
+  keepDropped(out)
+  return out
+}
+/** A payment or a contribution that can be added up. */
+const isEntry = (x: unknown): boolean => isPlain(x) && typeof x.id === 'string' && Number.isFinite(x.amount) && isISODate(x.date)
+function keepDropped(o: { dropped?: string[] }) {
+  if (o.dropped === undefined) return
+  const ids = Array.isArray(o.dropped) ? o.dropped.filter((x): x is string => typeof x === 'string') : []
+  if (ids.length) o.dropped = ids
+  else delete o.dropped
 }
 function decodeReceivable(id: string, v: unknown): Receivable | null {
   if (!isPlain(v)) return null
@@ -639,27 +652,37 @@ function decodeReceivable(id: string, v: unknown): Receivable | null {
     id,
     kind: r.kind === 'loan' ? 'loan' : 'sale',
     concept: typeof r.concept === 'string' ? r.concept : '',
-    payments: Array.isArray(r.payments) ? r.payments.filter((p) => isPlain(p) && typeof p.id === 'string' && Number.isFinite(p.amount) && isISODate(p.date)) : [],
+    payments: Array.isArray(r.payments) ? r.payments.filter(isEntry) : [],
   }
   if (out.due !== undefined && !isISODate(out.due)) delete out.due
   if (out.closedAt !== undefined && !isISODate(out.closedAt)) delete out.closedAt
-  if (out.dropped !== undefined) {
-    const ids = Array.isArray(out.dropped) ? out.dropped.filter((x): x is string => typeof x === 'string') : []
-    if (ids.length) out.dropped = ids
-    else delete out.dropped
-  }
+  keepDropped(out)
   return out
 }
 
 /**
- * One item changed here and on another device before they synced: the value this device keeps.
- * Its own, except a debt, whose payments from both sides are kept (see mergeOwed).
+ * One item changed here and on another device before they synced: the value this device keeps. The other's, with
+ * the fields changed here on top (`fields`; all of them, if it is not given). Of a debt's payments and a goal's
+ * contributions, those of both sides are kept.
  */
-export function mergeItem(docId: string, id: string, remote: unknown, local: unknown): unknown {
-  if (docId !== 'receivables' || !isPlain(remote) || !isPlain(local)) return local
-  const r = decodeReceivable(id, remote)
-  const l = decodeReceivable(id, local)
-  return r && l ? (JSON.parse(JSON.stringify(mergeOwed(r, l))) as unknown) : local
+export function mergeItem(docId: string, id: string, remote: unknown, own: unknown, fields?: Iterable<string>): unknown {
+  let local = own
+  if (fields && isPlain(remote) && isPlain(own)) {
+    const mine: Json = { ...remote }
+    for (const f of fields) {
+      if (own[f] === undefined) delete mine[f]
+      else mine[f] = own[f]
+    }
+    local = mine
+  }
+  const both = <T,>(decode: (id: string, v: unknown) => T | null, merge: (remote: T, local: T) => T): unknown => {
+    const r = decode(id, remote)
+    const l = decode(id, local)
+    return r && l ? (JSON.parse(JSON.stringify(merge(r, l))) as unknown) : local
+  }
+  if (docId === 'receivables') return both(decodeReceivable, mergeOwed)
+  if (docId === 'goals') return both(decodeGoal, mergeGoal)
+  return local
 }
 function decodeRecurring(id: string, v: unknown): Recurring | null {
   if (!isPlain(v)) return null

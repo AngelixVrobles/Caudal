@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Laptops with a low screen, and windows made small. */
+@custom-variant short {
+  @media (max-height: 820px) {
+    @slot;
+  }
+}
+
 @font-face {
   font-family: "Inter Variable";
   font-style: normal;
@@ -450,6 +457,30 @@
     color: var(--c-link);
     font-weight: 600;
   }
+  /* An amount fits its box (a size container) whatever its length: Money gives the number of characters. */
+  .fit > .num {
+    font-size: clamp(11px, calc(158cqi / var(--n, 8)), 22px);
+  }
+  /* A finger needs more than a line of text: the area around it answers too. */
+  @media (pointer: coarse) {
+    button.link {
+      position: relative;
+    }
+    button.link::after {
+      content: '';
+      position: absolute;
+      inset: -11px -8px;
+    }
+  }
+  /* What only a mouse and a keyboard can do, like a shortcut, is not mentioned on a touch screen. */
+  .mouse-only {
+    display: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .mouse-only {
+      display: inline;
+    }
+  }
   @media (hover: hover) {
     .link:hover {
       text-decoration: underline;
@@ -459,6 +490,12 @@
   .scroll-x {
     overflow-x: auto;
     scrollbar-width: none;
+  }
+  /* A list that scrolls fades out where it goes on: useFadeMore says how much. */
+  .fade-more {
+    scrollbar-width: none;
+    scroll-padding-block: 48px;
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--above, 0px), #000 calc(100% - var(--below, 0px)), transparent);
   }
   .scroll-x::-webkit-scrollbar {
     display: none;

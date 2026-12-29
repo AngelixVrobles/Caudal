@@ -167,6 +167,10 @@ export interface Contribution {
   date: ISODate
   amount: number
   note?: string
+  /** The transfer that moved it between accounts. */
+  txId?: string
+  /** When it was last written down, to tell two copies of it apart. */
+  at?: number
 }
 
 export interface Goal {
@@ -179,6 +183,8 @@ export interface Goal {
   icon: string
   color: ColorKey
   contributions: Contribution[]
+  /** Contributions deleted by hand, so that they do not come back from another device. */
+  dropped?: string[]
   accountId?: string
   archived?: boolean
   order: number

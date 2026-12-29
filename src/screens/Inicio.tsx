@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeftRight, Calculator, Camera, ChevronDown, CircleAlert, CircleCheck, Mic, Plus, TriangleAlert } from 'lucide-react'
-import type { Recurring } from '../data/types'
+import type { Recurring, Tx } from '../data/types'
 import type { Coming } from '../engine/agenda'
 import { store, useData, useSettings } from '../data/store'
 import { go, goTo, openSheet, showTxs, useDerived } from '../app/state'
@@ -14,10 +14,11 @@ import { CardBadge } from '../features/CardBits'
 import { InsightList } from '../features/InsightList'
 import { useAI } from '../features/ai'
 import { useDictationAvailable } from '../features/voice'
-import { fmtDay, fmtPeriod, fmtRelDay } from '../lib/dates'
+import { fmtDay, fmtOn, fmtPeriodName, fmtRelDay } from '../lib/dates'
+import { merchantKey } from '../lib/text'
 import { cardGroups } from '../engine/cards'
 import { between, bizOf, elapsedShare, netWorthSeries, recurringCurrency, summarize } from '../engine/finance'
-import { confirmOccurrence, nextAfter } from '../engine/recurring'
+import { alreadyNoted, confirmOccurrence, nextAfter } from '../engine/recurring'
 import { defaultAccount } from '../engine/parse'
 
 const STATUS = {
@@ -65,6 +66,9 @@ function Hero() {
   const st = STATUS[sts.status]
   const share = elapsedShare(ctx.period, ctx.today)
   const p = sts.plan
+  // Over for the whole period, or only for today, with money left for the days to come.
+  const over = sts.leftPeriod < 0
+  const days = `${sts.daysLeft} ${sts.daysLeft === 1 ? 'día' : 'días'}`
   if (sts.basis === 'none') {
     return (
       <section className="card" aria-labelledby="hero-t">
@@ -91,11 +95,11 @@ function Hero() {
           Disponible hoy
         </h2>
         <span className={`badge ${st.cls}`}>
-          <st.Icon size={13} aria-hidden="true" /> {st.label}
+          <st.Icon size={13} aria-hidden="true" /> {sts.status === 'over' && !over ? 'Te pasaste hoy' : st.label}
         </span>
       </div>
-      <div className="mt-2">
-        <BigMoney cents={sts.today} className={`text-[56px] sm:text-[68px] ${sts.today < 0 ? 'text-neg' : ''}`} decimals={false} />
+      <div className="@container mt-2">
+        <BigMoney fit cents={sts.today} className={`[--max:56px] sm:[--max:68px] ${sts.today < 0 ? 'text-neg' : ''}`} decimals={false} />
       </div>
       <p className="mt-1 text-[15px] text-mute">
         {sts.status === 'short' && sts.cashLeft !== null ? (
@@ -103,9 +107,9 @@ function Hero() {
             Te faltan <Money cents={-sts.cashLeft} className="font-semibold text-neg" /> para cubrir tus pagos
             {p.nextIncome ? ` antes de tu ingreso del ${fmtDay(p.nextIncome, s.locale)}` : ' de este periodo'}.
           </>
-        ) : sts.leftPeriod >= 0 ? (
+        ) : !over ? (
           <>
-            Te quedan <Money cents={sts.leftPeriod} className="font-semibold text-ink" /> para {sts.daysLeft} {sts.daysLeft === 1 ? 'día' : 'días'} · <Money cents={sts.perDay} decimals="never" /> al día
+            Te quedan <Money cents={sts.leftPeriod} className="font-semibold text-ink" /> para {days} · <Money cents={sts.perDay} decimals="never" /> al día
           </>
         ) : (
           <>
@@ -119,11 +123,11 @@ function Hero() {
       {sts.basis === 'plan' && sts.flexBudget > 0 ? (
         <div className="mt-5">
           <Meter value={sts.flexSpent} max={sts.flexBudget} tone={sts.flexSpent > sts.flexBudget ? 'neg' : 'brand'} marker={share} label="Gasto flexible del periodo" height={10} />
-          <div className="mt-2 flex justify-between gap-3 text-[13px] text-mute">
-            <span>
+          <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[13px] text-mute">
+            <span className="whitespace-nowrap">
               Gastado <Money cents={sts.flexSpent} className="text-ink" /> de <Money cents={sts.flexBudget} />
             </span>
-            <span>
+            <span className="whitespace-nowrap">
               Hoy: <Money cents={sts.spentToday} className="text-ink" />
             </span>
           </div>
@@ -151,10 +155,21 @@ function Hero() {
               <dd className="num money-sensitive text-right">−{money(Math.max(p.savingsPlan, p.savingsDone))}</dd>
               <dt className="font-semibold">Para gastar en el periodo</dt>
               <dd className="num money-sensitive text-right font-semibold">{money(sts.flexBudget)}</dd>
-              <dt className="text-mute">Ya gastaste (antes de hoy)</dt>
-              <dd className="num money-sensitive text-right">−{money(sts.flexSpent - sts.spentToday)}</dd>
-              <dt className="text-mute">Entre {sts.daysLeft} días</dt>
-              <dd className="num money-sensitive text-right">{money(Math.round((sts.flexBudget - sts.flexSpent + sts.spentToday) / Math.max(1, sts.daysLeft)), { decimals: 'never' })} / día</dd>
+              {over ? (
+                <>
+                  <dt className="text-mute">Ya gastaste</dt>
+                  <dd className="num money-sensitive text-right">−{money(sts.flexSpent)}</dd>
+                  <dt className="font-semibold">Te pasaste por</dt>
+                  <dd className="num money-sensitive text-right font-semibold text-neg">{money(-sts.leftPeriod)}</dd>
+                </>
+              ) : (
+                <>
+                  <dt className="text-mute">Ya gastaste (antes de hoy)</dt>
+                  <dd className="num money-sensitive text-right">−{money(sts.flexSpent - sts.spentToday)}</dd>
+                  <dt className="text-mute">Entre {days}</dt>
+                  <dd className="num money-sensitive text-right">{money(Math.round((sts.flexBudget - sts.flexSpent + sts.spentToday) / Math.max(1, sts.daysLeft)), { decimals: 'never' })} / día</dd>
+                </>
+              )}
             </>
           ) : null}
           {sts.cashLeft !== null && (sts.basis === 'cash' || sts.limitedByCash) ? (
@@ -199,7 +214,7 @@ function DueRow({ r }: { r: Recurring }) {
   const cat = ctx.cat.get(r.categoryId ?? '')
   const currency = recurringCurrency(ctx, r)
   const confirm = () => {
-    const acc = ctx.acc.get(r.accountId ?? '') ?? ctx.acc.get(defaultAccount(data, today) ?? '')
+    const acc = ctx.acc.get(r.accountId ?? '') ?? ctx.acc.get(defaultAccount(data, today, r.type) ?? '')
     if (!acc) {
       openSheet({ kind: 'account' })
       return
@@ -210,29 +225,51 @@ function DueRow({ r }: { r: Recurring }) {
     store.bulk({ txs: [tx], lists: [{ kind: 'recurring', item: next }] })
     toast(`${r.name} registrado`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [tx], lists: [{ kind: 'recurring', item: r }] }) } })
   }
+  const noted = alreadyNoted(data, r)
+  const join = (t: Tx) => {
+    // The movement stays as it is, now as this payment. A subscription that charged something else has changed its price.
+    const same = (ctx.acc.get(t.accountId)?.currency ?? currency) === currency
+    const { next } = confirmOccurrence(r, r.nextDate, r.subscription && same ? t.amount : r.amount)
+    store.bulk({ txs: [{ ...t, recurringId: r.id }], lists: [{ kind: 'recurring', item: next }] })
+    toast(`${r.name}: listo, ya estaba anotado`, { action: { label: 'Deshacer', run: () => store.bulk({ txs: [t], lists: [{ kind: 'recurring', item: r }] }) } })
+  }
   const skip = () => {
     const next = { ...r, nextDate: nextAfter(r.nextDate, r.freq) }
     store.upsert('recurring', next)
     toast(`${r.name}: se omitió esta vez`, { action: { label: 'Deshacer', run: () => store.upsert('recurring', r) } })
   }
   return (
-    <li className="flex flex-wrap items-center gap-3 py-2.5">
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5">
       <Tile icon={r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[150px] flex-1">
         <div className="line-clamp-2 wrap-break-word font-medium">{r.name}</div>
         <div className="text-[13px] text-mute">
           {r.nextDate < today ? 'Venció ' : ''}
           {fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · <Money cents={r.type === 'income' ? r.amount : -r.amount} currency={currency} sign={r.type === 'income'} className={r.type === 'income' ? 'text-pos' : ''} />
         </div>
       </div>
-      <div className="flex gap-1.5">
-        <button type="button" className="btn btn-ghost btn-sm" onClick={skip}>
+      <div className="flex gap-1 max-sm:-ml-3 max-sm:w-[calc(100%+12px)]">
+        <button type="button" className="btn btn-ghost btn-sm" aria-label={`Omitir ${r.name}`} onClick={skip}>
           Omitir
         </button>
-        <button type="button" className="btn btn-primary btn-sm" onClick={confirm}>
+        <button type="button" className="btn btn-ghost btn-sm" aria-label={`${r.name}: otro monto`} onClick={() => openSheet({ kind: 'confirm', rec: r })}>
+          Otro monto
+        </button>
+        <button type="button" className="btn btn-soft btn-sm max-sm:ml-auto" aria-label={`${r.name}: ${r.type === 'income' ? 'llegó' : 'pagado'}`} onClick={confirm}>
           {r.type === 'income' ? 'Llegó' : 'Pagado'}
         </button>
       </div>
+      {noted ? (
+        <div className="flex w-full items-center gap-3 rounded-[14px] bg-raised py-2 pr-2 pl-3.5 text-sm">
+          <p className="flex-1">
+            Ya anotaste <Money cents={noted.amount} currency={ctx.acc.get(noted.accountId)?.currency} className="font-semibold" /> {fmtOn(noted.date, ctx.s.locale, today)}
+            {merchantKey(noted.payee) === merchantKey(r.name) ? '' : ` (${noted.payee})`}. ¿Es este?
+          </p>
+          <button type="button" className="btn btn-soft btn-sm shrink-0 bg-surface" aria-label={`${r.name}: sí, es ese`} onClick={() => join(noted)}>
+            Sí, es ese
+          </button>
+        </div>
+      ) : null}
     </li>
   )
 }
@@ -287,7 +324,7 @@ function BudgetCard() {
   const own = [...cur.byCat.entries()].filter(([id]) => !bizOf(ctx, id))
   return (
     <section className="card" aria-labelledby="bud-t">
-      <SectionHead id="bud-t" title={`Presupuesto · ${fmtPeriod(ctx.period, ctx.s.locale, ctx.s.startDay)}`.replace(/ \d{4}$/, '')} action={<LinkButton onClick={() => go('presupuesto')}>Ver todo</LinkButton>} />
+      <SectionHead id="bud-t" title={`Presupuesto · ${fmtPeriodName(ctx.period, ctx.s.locale, ctx.s.startDay)}`} action={<LinkButton onClick={() => go('presupuesto')}>Ver todo</LinkButton>} />
       {withBudget.length ? (
         <ul className="flex flex-col gap-4">
           {withBudget.slice(0, 5).map((l) => (
@@ -539,7 +576,8 @@ export function Inicio() {
           <p className="text-[15px] text-mute">{greeting(s.name)}</p>
           <h1 className="display mt-1 text-[30px] sm:text-[40px]">Tu dinero hoy</h1>
         </div>
-        <div className="flex gap-4 text-sm">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <span className="text-mute max-sm:w-full">{fmtPeriodName(ctx.period, s.locale, s.startDay)}</span>
           <span>
             <span className="text-mute">Ingresos </span>
             <Money cents={month.income} className="font-semibold text-pos" decimals="never" />

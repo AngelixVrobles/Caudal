@@ -75,6 +75,7 @@ export type SheetState =
   | { kind: 'goal'; goal?: Goal }
   | { kind: 'contribute'; goal: Goal }
   | { kind: 'recurring'; rec?: Recurring; draft?: Partial<Recurring> }
+  | { kind: 'confirm'; rec: Recurring }
   | { kind: 'budget'; categoryId: string }
   | { kind: 'category'; category?: Category; draft?: Partial<Category> }
   | { kind: 'business'; business?: Business }

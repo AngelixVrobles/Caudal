@@ -3,7 +3,7 @@ import { NAV } from '../app/nav'
 import { Sheet } from '../ui/Sheet'
 import { TxSheet } from './TxSheet'
 import { CaptureSheet } from './Capture'
-import { AccountSheet, AdjustSheet, BudgetSheet, BusinessSheet, CategorySheet, ContributeSheet, GoalSheet, RecurringSheet } from './forms'
+import { AccountSheet, AdjustSheet, BudgetSheet, BusinessSheet, CategorySheet, ConfirmSheet, ContributeSheet, GoalSheet, RecurringSheet } from './forms'
 import { CardPaySheet, StatementSheet } from './CardSheets'
 import { OwedNoteSheet, OwedPaySheet, OwedSheet } from './OwedSheets'
 import { SimulateSheet } from './Simulator'
@@ -84,13 +84,13 @@ function ShortcutsSheet({ onClose }: { onClose: () => void }) {
 }
 
 /** One open window. Closing it goes back to the one it was opened from; finishing it lets that one decide. */
-function Window({ w }: { w: OpenSheet }) {
+function Window({ w, top }: { w: OpenSheet; top: boolean }) {
   const { sheet } = w
   const close = () => closeSheet(w.id)
   const done = (savedId?: string) => finishSheet(w.id, savedId)
   switch (sheet.kind) {
     case 'tx':
-      return <TxSheet tx={sheet.tx} draft={sheet.draft} onClose={close} onDone={done} />
+      return <TxSheet tx={sheet.tx} draft={sheet.draft} top={top} onClose={close} onDone={done} />
     case 'capture':
       return <CaptureSheet mode={sheet.mode} text={sheet.text} onClose={close} onDone={done} />
     case 'account':
@@ -107,6 +107,8 @@ function Window({ w }: { w: OpenSheet }) {
       return <ContributeSheet goal={sheet.goal} onClose={close} onDone={done} />
     case 'recurring':
       return <RecurringSheet rec={sheet.rec} draft={sheet.draft} onClose={close} onDone={done} />
+    case 'confirm':
+      return <ConfirmSheet rec={sheet.rec} onClose={close} onDone={done} />
     case 'budget':
       return <BudgetSheet categoryId={sheet.categoryId} onClose={close} onDone={done} />
     case 'category':
@@ -135,5 +137,5 @@ function Window({ w }: { w: OpenSheet }) {
 /** The one place windows are mounted, oldest first. Each opening is new, so a form always starts clean. */
 export function Sheets() {
   const { sheets } = useUI()
-  return sheets.map((w) => <Window key={w.id} w={w} />)
+  return sheets.map((w, i) => <Window key={w.id} w={w} top={i === sheets.length - 1} />)
 }

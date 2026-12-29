@@ -31,7 +31,7 @@ import { CURRENCIES, fmtNumber } from '../lib/money'
 
 function Section({ id, title, sub, children }: { id: string; title: string; sub?: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} className="card scroll-mt-24" id={`s-${id}`}>
+    <section aria-labelledby={id} className="card scroll-mt-4 xl:-scroll-mt-4" id={`s-${id}`}>
       <h2 id={id} className="text-[19px] leading-tight">
         {title}
       </h2>
@@ -283,7 +283,7 @@ function Look({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }
         />
       </Row>
       <div className="border-t border-divider pt-3">
-        <Toggle checked={ui.privacy} onChange={togglePrivacy} label="Ocultar montos" description="Difumina las cifras hasta que pases el cursor o las toques. Atajo: P." />
+        <Toggle checked={ui.privacy} onChange={togglePrivacy} label="Ocultar montos" description={<>Difumina las cifras hasta que pases el cursor o las toques.<span className="mouse-only"> Atajo: P.</span></>} />
       </div>
       {canFullscreen() && !dk.inApp ? (
         <div className="border-t border-divider pt-3">
@@ -291,7 +291,12 @@ function Look({ s, save }: { s: Settings; save: (p: Partial<Settings>) => void }
             checked={full}
             onChange={() => void toggleFullscreen()}
             label="Pantalla completa"
-            description={`Oculta ${WEB ? 'la barra del navegador' : 'la barra de Claude y la del navegador'}. Sal con Esc o con este mismo botón. Atajo: F.`}
+            description={
+              <>
+                Oculta {WEB ? 'la barra del navegador' : 'la barra de Claude y la del navegador'}. Sal con <span className="mouse-only">Esc o con </span>este mismo botón.
+                <span className="mouse-only"> Atajo: F.</span>
+              </>
+            }
           />
         </div>
       ) : null}
@@ -552,7 +557,7 @@ function CatRow({ c }: { c: Category }) {
   const biz = c.businessId ? businesses.find((b) => b.id === c.businessId) : undefined
   return (
     <li>
-      <button type="button" className="row-btn flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left" onClick={() => openSheet({ kind: 'category', category: c })}>
+      <button type="button" className="row-btn py-2" onClick={() => openSheet({ kind: 'category', category: c })}>
         <Tile icon={c.icon} color={c.color} size={34} />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{c.name}</span>
@@ -564,9 +569,13 @@ function CatRow({ c }: { c: Category }) {
   )
 }
 
+/** Categories shown of each kind before asking for all of them. */
+const FEW = 8
+
 function Categories() {
   const data = useData()
   const [showArchived, setShowArchived] = useState(false)
+  const [all, setAll] = useState(false)
   const live = data.categories.filter((c) => !c.archived)
   const archived = data.categories.filter((c) => c.archived)
   const groups = [
@@ -578,11 +587,11 @@ function Categories() {
       <div className="grid gap-5 lg:grid-cols-2">
         {groups.map((g) => (
           <div key={g.title}>
-            <h3 className="eyebrow mb-1.5 px-2">
+            <h3 className="eyebrow mb-1.5">
               {g.title} · {g.list.length}
             </h3>
             <ul>
-              {g.list.map((c) => (
+              {(all ? g.list : g.list.slice(0, FEW)).map((c) => (
                 <CatRow key={c.id} c={c} />
               ))}
             </ul>
@@ -593,6 +602,11 @@ function Categories() {
         <button type="button" className="btn btn-soft btn-sm" onClick={() => openSheet({ kind: 'category' })}>
           <Plus size={16} aria-hidden="true" /> Nueva categoría
         </button>
+        {groups.some((g) => g.list.length > FEW) ? (
+          <button type="button" className="btn btn-ghost btn-sm" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? 'Ver menos' : `Ver todas (${live.length})`}
+          </button>
+        ) : null}
         {archived.length ? (
           <button type="button" className="btn btn-ghost btn-sm" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
             {showArchived ? 'Ocultar archivadas' : `Ver archivadas (${archived.length})`}
@@ -1047,6 +1061,80 @@ function DataPrefs({ s, ask }: { s: Settings; ask: (r: ConfirmReq) => void }) {
   )
 }
 
+// --- index -------------------------------------------------------------------------------------------
+
+const INDEX: [string, string][] = [
+  ['perfil', 'Perfil y región'],
+  ['presupuesto', 'Presupuesto'],
+  ['apariencia', 'Apariencia'],
+  ['seguridad', 'PIN'],
+  ['ia', 'IA'],
+  ['dictado', 'Dictado'],
+  ['categorias', 'Categorías'],
+  ['reglas', 'Reglas'],
+  ['escritorio', 'Escritorio'],
+  ['instalar', 'Instalar'],
+  ['sync', 'Sincronizar'],
+  ['datos', 'Tus datos'],
+]
+
+/** The sections, always in view: a row of chips that scrolls, or a list beside them on a wide screen. */
+function SettingsIndex() {
+  const row = useRef<HTMLUListElement>(null)
+  const [here, setHere] = useState<string[]>([])
+  const [at, setAt] = useState('perfil')
+  // Set while the screen moves to the section just picked: that one stays marked, even if it cannot reach the top.
+  const going = useRef(0)
+  const settle = () => {
+    clearTimeout(going.current)
+    going.current = window.setTimeout(() => (going.current = 0), 250)
+  }
+  useEffect(() => {
+    const els = INDEX.map(([id]) => document.getElementById(`s-${id}`)).filter((e) => !!e)
+    setHere(els.map((e) => e.id.slice(2)))
+    // The section being read is the last one whose top has reached the place where the index leaves them.
+    const look = () => {
+      if (going.current) return settle()
+      const line = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 80
+      const end = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4
+      const passed = els.filter((e) => e.getBoundingClientRect().top <= line)
+      const now = end ? els[els.length - 1] : passed[passed.length - 1]
+      setAt((now ?? els[0]).id.slice(2))
+    }
+    look()
+    window.addEventListener('scroll', look, { passive: true })
+    window.addEventListener('resize', look)
+    return () => {
+      window.removeEventListener('scroll', look)
+      window.removeEventListener('resize', look)
+    }
+  }, [])
+  useEffect(() => {
+    const ul = row.current
+    const chip = ul?.querySelector<HTMLElement>('[aria-current]')
+    if (ul && chip) ul.scrollTo({ left: chip.offsetLeft - (ul.clientWidth - chip.offsetWidth) / 2 })
+  }, [at, here])
+  const open = (id: string) => {
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    setAt(id)
+    settle()
+    document.getElementById(`s-${id}`)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' })
+  }
+  return (
+    <nav aria-label="Secciones de Ajustes" className="sticky top-[var(--topbar,0px)] z-[2] -mx-4 mb-2 bg-canvas py-2 sm:-mx-6 lg:-mx-10 xl:top-10 xl:order-2 xl:m-0 xl:p-0">
+      <ul ref={row} className="scroll-x relative flex gap-2 px-4 sm:px-6 lg:px-10 xl:flex-col xl:items-start xl:gap-1 xl:px-0">
+        {INDEX.filter(([id]) => here.includes(id)).map(([id, label]) => (
+          <li key={id} className="shrink-0">
+            <button type="button" className={`chip xl:min-h-[38px] ${at === id ? 'is-on' : 'xl:bg-transparent xl:text-mute'}`} aria-current={at === id ? 'true' : undefined} onClick={() => open(id)}>
+              {label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
+
 // --- screen -----------------------------------------------------------------------------------------
 
 export function Ajustes() {
@@ -1054,7 +1142,7 @@ export function Ajustes() {
   const [ask, setAsk] = useState<ConfirmReq | null>(null)
   const save = (p: Partial<Settings>) => store.saveSettings({ ...store.data.settings!, ...p })
   return (
-    <div className="max-w-[860px]">
+    <div>
       <PageHead
         title="Ajustes"
         sub="Tu región, cómo presupuestas, la seguridad y tus datos."
@@ -1064,20 +1152,23 @@ export function Ajustes() {
           </button>
         }
       />
-      <div className="flex flex-col gap-4 sm:gap-5">
-        <Profile s={s} save={save} />
-        <BudgetPrefs s={s} save={save} />
-        <Look s={s} save={save} />
-        <Security />
-        <AiPrefs s={s} save={save} />
-        {WEB ? <DictationPrefs /> : null}
-        <Categories />
-        <Rules />
-        <DesktopPrefs />
-        <InstallPrefs />
-        <SyncPrefs ask={setAsk} />
-        <DataPrefs s={s} ask={setAsk} />
-        <p className="pb-4 text-center text-[13px] text-mute">Caudal · Tus finanzas, claras y privadas.</p>
+      <div className="xl:grid xl:grid-cols-[minmax(0,860px)_180px] xl:items-start xl:gap-10">
+        <SettingsIndex />
+        <div className="flex min-w-0 flex-col gap-4 sm:gap-5">
+          <Profile s={s} save={save} />
+          <BudgetPrefs s={s} save={save} />
+          <Look s={s} save={save} />
+          <Security />
+          <AiPrefs s={s} save={save} />
+          {WEB ? <DictationPrefs /> : null}
+          <Categories />
+          <Rules />
+          <DesktopPrefs />
+          <InstallPrefs />
+          <SyncPrefs ask={setAsk} />
+          <DataPrefs s={s} ask={setAsk} />
+          <p className="pb-4 text-center text-[13px] text-mute">Caudal · Tus finanzas, claras y privadas.</p>
+        </div>
       </div>
       {ask ? <Confirm req={ask} onClose={() => setAsk(null)} /> : null}
     </div>

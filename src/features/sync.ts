@@ -32,9 +32,11 @@ export function newCode(): string {
 }
 
 // --- what this device has not sent yet ---------------------------------------------------------------
-// Each document lists the paths changed here since its last upload ("theme", "items/<id>", or
-// "items" for a whole list), with the order of the change. An upload sends the device's own
-// copy; a copy from another device is merged by keeping this device's value at those paths.
+// Each document lists the paths changed here since its last upload, with the order of the change: "theme" (a field
+// of the document), "items" (a whole list), "items/<id>" (an item that is new, deleted or not made of fields) and
+// "fields/<field>/<id>" (one field of an item that was already there). An upload sends the device's own copy; a copy
+// from another device is merged by keeping this device's value at those paths, so two devices can change different
+// things of the same item and neither change is lost.
 
 export interface SyncSaved {
   v: 1
@@ -86,14 +88,23 @@ export function setSaved(s: SyncSaved | null) {
   writeSaved()
 }
 
-export function markDirty(docId: string, patch: DocJson) {
+/** Notes the paths a change made here touched. `before` is the document as it was, to tell which fields are new. */
+export function markDirty(docId: string, patch: DocJson, before?: DocJson) {
   if (!saved) return
   const seq = ++saved.seq
   const d = (saved.dirty[docId] ??= {})
+  const had = isPlain(before?.items) ? before.items : {}
   for (const k of Object.keys(patch)) {
     const v = patch[k]
-    if (k === 'items' && isPlain(v)) for (const id of Object.keys(v)) d[`items/${id}`] = seq
-    else d[k] = seq
+    if (k !== 'items' || !isPlain(v)) {
+      d[k] = seq
+      continue
+    }
+    for (const id of Object.keys(v)) {
+      const [was, now] = [had[id], v[id]]
+      if (!isPlain(was) || !isPlain(now) || d[`items/${id}`]) d[`items/${id}`] = seq
+      else for (const f of Object.keys(now)) if (JSON.stringify(was[f]) !== JSON.stringify(now[f])) d[`fields/${f}/${id}`] = seq
+    }
   }
   writeSaved()
   if (!info.pending) setSyncInfo({ pending: true })

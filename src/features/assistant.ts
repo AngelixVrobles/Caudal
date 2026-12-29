@@ -146,7 +146,9 @@ function context(): { text: string } {
   const lines = [
     `Hoy es ${today}.${country ? ` País: ${country}.` : ''} Moneda principal: ${s.baseCurrency}. Formato regional: ${s.locale}.${s.name ? ` La persona se llama ${s.name}.` : ''}`,
     `Periodo actual: ${d.ctx.period.start} a ${d.ctx.period.end}. Método de presupuesto: ${s.method}.`,
-    `Disponible para gastar hoy: ${m(d.sts.today)} (≈ ${m(d.sts.perDay)} por día, ${d.sts.daysLeft} días restantes, ${m(d.sts.leftPeriod)} libres en el periodo).`,
+    d.sts.leftPeriod < 0
+      ? `Disponible para gastar hoy: ${m(d.sts.today)}. Ya se pasó por ${m(-d.sts.leftPeriod)} de lo que tenía para gastar en el periodo (quedan ${d.sts.daysLeft} días).`
+      : `Disponible para gastar hoy: ${m(d.sts.today)} (≈ ${m(d.sts.perDay)} por día, ${d.sts.daysLeft} días restantes, ${m(d.sts.leftPeriod)} libres en el periodo).`,
     `Dinero en cuentas de uso diario: ${m(d.worth.liquid)}. Ahorro e inversión: ${m(d.worth.saved)}. Reservas de efectivo (débito, efectivo y ahorro): ${m(d.worth.reserves)}. Deudas: ${m(d.worth.debts)}. Patrimonio neto: ${m(d.worth.net)}.`,
     `Este periodo: ingresos ${m(d.cur.income)}, gastos ${m(d.cur.expense)}. Principales gastos: ${top || 'ninguno'}.`,
     ...(biz ? [`Negocios este periodo (sus gastos salen de lo que venden, no del presupuesto personal): ${biz}.`] : []),

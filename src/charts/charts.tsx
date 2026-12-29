@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import { useSettings } from '../data/store'
 import { fmtMoney } from '../lib/money'
-import { fmtDay, type ISODate } from '../lib/dates'
+import { fmtDay, fmtMonth, type ISODate } from '../lib/dates'
 
 // --- shared ------------------------------------------------------------------------
 
@@ -44,8 +44,25 @@ function useFmt(currency?: string) {
     money: (c: number) => fmtMoney(c, cur, s.locale),
     compact: (c: number) => fmtMoney(c, cur, s.locale, { compact: true }),
     day: (d: ISODate) => fmtDay(d, s.locale, false),
+    month: (d: ISODate) => fmtMonth(d, s.locale, true).split(' ')[0].toLowerCase(),
     locale: s.locale,
   }
+}
+
+/** How wide a text is drawn: labels get the room they need, and no more. */
+let ink: CanvasRenderingContext2D | null | undefined
+function textWidth(text: string, bold = false): number {
+  if (ink === undefined) ink = document.createElement('canvas').getContext('2d')
+  if (!ink) return text.length * 6.8
+  ink.font = `${bold ? 600 : 400} 12px "Inter Variable", system-ui, sans-serif`
+  return ink.measureText(text).width
+}
+/** The name, cut with «…» where it stops fitting. */
+function fitName(name: string, max: number): string {
+  if (textWidth(name, true) <= max) return name
+  let t = name
+  while (t.length > 1 && textWidth(`${t}…`, true) > max) t = t.slice(0, -1).trimEnd()
+  return `${t}…`
 }
 
 function Tip({ x, y, children, width }: { x: number; y: number; children: ReactNode; width: number }) {
@@ -367,9 +384,11 @@ export function Heatmap({ start, end, values, ariaLabel }: { start: ISODate; end
         {Array.from({ length: firstDow }).map((_, i) => (
           <div key={`e${i}`} aria-hidden="true" />
         ))}
-        {days.map((d) => {
+        {days.map((d, i) => {
           const v = values.get(d) ?? 0
           const l = level(v)
+          // The month, where it starts: a 3 alone does not say of which one.
+          const month = i === 0 || d.endsWith('-01')
           return (
             <button
               type="button"
@@ -383,7 +402,8 @@ export function Heatmap({ start, end, values, ariaLabel }: { start: ISODate; end
               onFocus={() => setHi(d)}
               onBlur={() => setHi(null)}
             >
-              {Number(d.slice(8))}
+              {Number(d.slice(8))}{' '}
+              {month ? <span className="block text-[10px] leading-none">{f.month(d)}</span> : null}
             </button>
           )
         })}
@@ -424,9 +444,15 @@ export function Sankey({ nodes, links, height = 360, ariaLabel }: { nodes: Sanke
   const [hi, setHi] = useState<number | null>(null)
   const nodeW = 10
   const gap = 10
-  const labelW = width < 520 ? 0 : 150
+  const pad = 8
   const cols = [0, 1, 2].map((c) => nodes.filter((n) => n.col === c))
-  const colX = [labelW, labelW + (width - labelW * 2 - nodeW) / 2, width - labelW - nodeW]
+  // On a phone the labels go inside, over the flows, and the middle ones stay in the legend.
+  const narrow = width < 520
+  // Figures of equal width take a little more than what the canvas measures.
+  const amountW = (n: SankeyNode) => textWidth(f.compact(n.value)) + 14
+  const side = (c: 0 | 2) => (narrow ? 0 : Math.min(width * 0.3, Math.max(0, ...cols[c].map((n) => textWidth(n.label, true) + amountW(n))) + pad))
+  const colX = [side(0), 0, width - side(2) - nodeW]
+  colX[1] = (colX[0] + colX[2]) / 2
   const pos = new Map<string, { x: number; y: number; h: number; inOff: number; outOff: number }>()
   const maxTotal = Math.max(1, ...cols.map((c) => c.reduce((s, n) => s + n.value, 0)))
   const maxCount = Math.max(...cols.map((c) => c.length))
@@ -454,22 +480,27 @@ export function Sankey({ nodes, links, height = 360, ariaLabel }: { nodes: Sanke
     const mx = (x0 + x1) / 2
     return { d: `M${x0},${y0}C${mx},${y0} ${mx},${y1} ${x1},${y1}V${y1 + h}C${mx},${y1 + h} ${mx},${y0 + h} ${x0},${y0 + h}Z`, l, mid: { x: mx, y: (y0 + y1) / 2 + h / 2 } }
   })
-  const label = (n: SankeyNode) => {
-    const p = pos.get(n.id)
-    if (!p) return null
-    const right = n.col === 2 || (n.col === 1 && labelW === 0)
-    const left = n.col === 0
-    const x = left ? p.x - 8 : right ? p.x + nodeW + 8 : p.x + nodeW + 8
-    if (labelW === 0 && n.col !== 1) return null
-    return (
-      <text key={`t${n.id}`} x={x} y={p.y + p.h / 2} dy="0.32em" textAnchor={left ? 'end' : 'start'} className="fill-[var(--c-ink)] text-[12px]">
-        <tspan className="font-semibold">{n.label}</tspan>
-        <tspan className="fill-[var(--c-mute)] num" dx={6}>
-          {f.compact(n.value)}
-        </tspan>
-      </text>
-    )
-  }
+  // Each label at the height of its node, moved just enough to keep a line apart from its neighbours.
+  const labels = cols.flatMap((col, c) => {
+    if (narrow && c === 1) return []
+    const line = 16
+    const ys = col.map((n) => pos.get(n.id)!.y + pos.get(n.id)!.h / 2)
+    for (let i = 1; i < ys.length; i++) ys[i] = Math.max(ys[i], ys[i - 1] + line)
+    for (let i = ys.length - 1, floor = height - line / 2; i >= 0; i--, floor -= line) ys[i] = Math.min(ys[i], floor)
+    const toLeft = narrow ? c === 2 : c === 0
+    const between = colX[1] - colX[0] - nodeW - pad * 2
+    const room = narrow || c === 1 ? between : side(c as 0 | 2) - pad
+    // The names matter more: where they do not all fit with their amounts, the amounts stay in the tooltip and the table.
+    const amounts = !narrow || col.every((n) => textWidth(n.label, true) + amountW(n) <= room)
+    return col.map((n, i) => ({
+      n,
+      y: ys[i],
+      x: toLeft ? colX[c] - pad : colX[c] + nodeW + pad,
+      toLeft,
+      name: fitName(n.label, amounts ? room - amountW(n) : room),
+      amount: amounts ? f.compact(n.value) : null,
+    }))
+  })
   return (
     <div ref={ref} className="relative" style={{ height }}>
       {width > 0 && (
@@ -481,7 +512,16 @@ export function Sankey({ nodes, links, height = 360, ariaLabel }: { nodes: Sanke
             const p = pos.get(n.id)
             return p ? <rect key={n.id} x={p.x} y={p.y} width={nodeW} height={p.h} rx={3} fill={n.color} /> : null
           })}
-          {nodes.map(label)}
+          {labels.map((l) => (
+            <text key={`t${l.n.id}`} x={l.x} y={l.y} dy="0.32em" textAnchor={l.toLeft ? 'end' : 'start'} className="pointer-events-none fill-[var(--c-ink)] text-[12px]">
+              <tspan className="font-semibold">{l.name}</tspan>
+              {l.amount ? (
+                <tspan className="num fill-[var(--c-mute)]" dx={6}>
+                  {l.amount}
+                </tspan>
+              ) : null}
+            </text>
+          ))}
         </svg>
       )}
       {hi !== null && paths[hi] ? (

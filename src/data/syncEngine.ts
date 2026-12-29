@@ -169,25 +169,31 @@ const isOffline = () => navigator.onLine === false
 
 // --- merging ---------------------------------------------------------------------------------------
 
-/** The other device's copy, with this device's value at every path it has not sent yet. */
+/** The other device's copy, with what this device has not sent yet on top (see markDirty for the paths). */
 function rebase(docId: string, remote: Json, dirty: Record<string, number>, local: Json | undefined): Json {
   const out: Json = { ...remote }
-  if (isPlain(out.items)) out.items = { ...out.items }
+  // The items changed here: which of their fields, or all of it.
+  const changed = new Map<string, Set<string> | 'all'>()
   for (const path of Object.keys(dirty)) {
-    const slash = path.indexOf('/')
-    if (slash < 0) {
+    const [kind, ...rest] = path.split('/')
+    if (!rest.length) {
       const v = local?.[path]
       if (v === undefined) delete out[path]
       else out[path] = v
-      continue
+    } else if (kind === 'fields') {
+      const id = rest.slice(1).join('/')
+      const fields = changed.get(id) ?? new Set<string>()
+      if (fields !== 'all') changed.set(id, fields.add(rest[0]))
+    } else changed.set(rest.join('/'), 'all')
+  }
+  if (changed.size) {
+    const items: Json = isPlain(out.items) ? { ...out.items } : {}
+    const own: Json = isPlain(local?.items) ? local.items : {}
+    for (const [id, fields] of changed) {
+      if (own[id] === undefined) delete items[id]
+      else items[id] = mergeItem(docId, id, items[id], own[id], fields === 'all' ? undefined : fields)
     }
-    const k = path.slice(0, slash)
-    const id = path.slice(slash + 1)
-    const lv = isPlain(local?.[k]) ? (local[k] as Json)[id] : undefined
-    const items: Json = isPlain(out[k]) ? (out[k] as Json) : {}
-    if (lv === undefined) delete items[id]
-    else items[id] = k === 'items' ? mergeItem(docId, id, items[id], lv) : lv
-    out[k] = items
+    out.items = items
   }
   return out
 }

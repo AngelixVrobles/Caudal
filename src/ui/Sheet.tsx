@@ -73,6 +73,22 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, wide, 
         typed.current = true
         if (asking) setAsking(false)
       }}
+      // Enter in a field presses the window's main button, as in any form. Fields with an Enter of their own keep it.
+      // On a phone that key puts the keyboard away instead: the rest of the window was behind it.
+      onKeyDown={(e) => {
+        const t = e.target
+        if (e.key !== 'Enter' || e.defaultPrevented || e.nativeEvent.isComposing || !(t instanceof HTMLInputElement) || t.type === 'checkbox' || t.type === 'radio') return
+        if (t.closest('dialog') !== e.currentTarget) return
+        if (window.matchMedia('(pointer: coarse)').matches) {
+          e.preventDefault()
+          t.blur()
+          return
+        }
+        const main = t.form ? null : e.currentTarget.querySelector<HTMLButtonElement>(':scope > footer .btn-primary')
+        if (!main || main.disabled) return
+        e.preventDefault()
+        main.click()
+      }}
       onCancel={(e) => {
         if (e.target !== e.currentTarget) return
         e.preventDefault()

@@ -595,9 +595,11 @@ export function safeToSpend(ctx: Ctx, w: Worth): SafeToSpend {
   // Whole units: "per day" never needs cents.
   perDay = Math.round(perDay / 100) * 100
   const short = cashLeft !== null && cashLeft < 0 && (limitedByCash || basis === 'cash')
-  const today = short ? 0 : perDay - plan.flexSpentToday
+  const leftToday = perDay - plan.flexSpentToday
   const leftPeriod = Math.round(leftStart - plan.flexSpentToday)
-  const status: SafeToSpend['status'] = short ? 'short' : today < 0 || leftPeriod < 0 ? 'over' : limitedByCash || (perDay > 0 && today < perDay * 0.25) ? 'tight' : 'ok'
+  // With nothing left for the period there is nothing for today either: how far over it is, leftPeriod says.
+  const today = short || leftPeriod < 0 ? 0 : leftToday
+  const status: SafeToSpend['status'] = short ? 'short' : leftToday < 0 || leftPeriod < 0 ? 'over' : limitedByCash || (perDay > 0 && leftToday < perDay * 0.25) ? 'tight' : 'ok'
   return {
     basis,
     perDay,

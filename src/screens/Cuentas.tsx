@@ -9,6 +9,7 @@ import { ChartCard, LineArea } from '../charts/charts'
 import { accountTypeInfo, isDebtType } from '../data/defaults'
 import { fmtMonth } from '../lib/dates'
 import { fmtPct } from '../lib/money'
+import { norm } from '../lib/text'
 import { cardGroups, usageTone } from '../engine/cards'
 import { netWorthSeries, toBase } from '../engine/finance'
 import { CardBadge } from '../features/CardBits'
@@ -24,6 +25,7 @@ function AccountRow({ a }: { a: Account }) {
   // Its limit holds what is owed in both currencies.
   const line = card && cardGroups(ctx, cards).find((g) => g.id === a.id)
   const foreign = a.currency !== ctx.s.baseCurrency
+  const type = accountTypeInfo(a.type).label
   return (
     <li className="py-1">
       <div className="flex items-center gap-1">
@@ -31,8 +33,8 @@ function AccountRow({ a }: { a: Account }) {
           <Tile icon={a.icon} color={a.color} />
           <span className="min-w-0 flex-1">
             <span className="line-clamp-2 wrap-break-word font-medium">{a.name}</span>
-            <span className="block truncate text-[13px] text-mute">
-              {[a.dueDay && !card ? `Paga el día ${a.dueDay}` : '', accountTypeInfo(a.type).label, a.last4 ? `•••• ${a.last4}` : '', foreign ? a.currency : ''].filter(Boolean).join(' · ')}
+            <span className="block text-[13px] text-mute">
+              {[a.dueDay && !card ? `Paga el día ${a.dueDay}` : '', card || norm(a.name).includes(norm(type)) ? '' : type, a.last4 ? `••••\u00a0${a.last4}` : '', foreign ? a.currency : ''].filter(Boolean).join(' · ')}
             </span>
             {card ? (
               <span className="mt-1 block">
@@ -131,23 +133,23 @@ export function Cuentas() {
               <h2 id="nw-h" className="eyebrow">
                 Patrimonio neto
               </h2>
-              <BigMoney cents={worth.net} className="mt-2 block text-[length:clamp(30px,14cqi,52px)]" decimals={false} />
+              <BigMoney fit cents={worth.net} className="mt-2 block [--max:52px]" decimals={false} />
               {first && series.length > 1 ? (
                 <p className="mt-1 text-sm text-mute">
                   <Money cents={change} sign tone={change >= 0 ? 'pos' : 'neg'} className="font-semibold" /> desde {fmtMonth(first.date, loc, true).toLowerCase()}
                 </p>
               ) : null}
-              <div className="mt-5 grid grid-cols-2 gap-2">
-                <Stat label="Tienes" sub={worth.owed ? <>Con <Money cents={worth.owed} decimals="never" /> que te deben</> : undefined}>
+              <div className="mt-6 grid grid-cols-2 gap-x-3 gap-y-5">
+                <Stat bare label="Tienes" sub={worth.owed ? <>Con <Money cents={worth.owed} decimals="never" /> que te deben</> : undefined}>
                   <Money cents={worth.assets} decimals="never" />
                 </Stat>
-                <Stat label="Debes">
+                <Stat bare label="Debes">
                   <Money cents={worth.debts} decimals="never" />
                 </Stat>
-                <Stat label="Para el día a día">
+                <Stat bare label="Para el día a día">
                   <Money cents={worth.liquid} decimals="never" />
                 </Stat>
-                <Stat label="Ahorro e inversión">
+                <Stat bare label="Ahorro e inversión">
                   <Money cents={worth.saved} decimals="never" />
                 </Stat>
               </div>

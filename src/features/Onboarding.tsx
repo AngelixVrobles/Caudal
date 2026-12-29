@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, Camera, CreditCard, Lock, Wallet } from 'lucide-react'
 import type { Account, AccountType, BudgetMethod, Freq, Recurring } from '../data/types'
 import { store } from '../data/store'
@@ -55,8 +55,16 @@ export function Onboarding() {
   const [busy, setBusy] = useState(false)
   const [joining, setJoining] = useState(false)
   const file = useRef<HTMLInputElement>(null)
+  const stepRef = useRef<HTMLDivElement>(null)
   const sync = useSync()
   const total = 4
+
+  // Each step starts at its top, and so does the app after the last one.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+    stepRef.current?.focus({ preventScroll: true })
+    return () => window.scrollTo(0, 0)
+  }, [step])
 
   // A device that already uses Caudal can hand over its data with the sync code.
   useEffect(() => {
@@ -225,7 +233,7 @@ export function Onboarding() {
           </div>
         </div>
 
-        <div className="anim-rise flex flex-1 flex-col pt-6" key={step}>
+        <div ref={stepRef} tabIndex={-1} className="anim-rise flex flex-1 flex-col pt-6 outline-none" key={step}>
           {step === 1 ? (
             <>
               <h1 className="display text-[34px]">¿Dónde manejas tu dinero?</h1>
