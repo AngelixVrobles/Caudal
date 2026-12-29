@@ -92,9 +92,11 @@ function dtf(locale: string, o: Intl.DateTimeFormatOptions) {
 
 const clean = (s: string) => s.replace(/\./g, '').replace(/\s+de\s+/g, ' ')
 
+/** "18 ene". The year only when it takes one to know which: another year, and more than half a year away. */
 export function fmtDay(s: ISODate, locale: string, withYear?: boolean): string {
   const d = parseISO(s)
-  const y = withYear ?? d.getFullYear() !== new Date().getFullYear()
+  const now = new Date()
+  const y = withYear ?? (d.getFullYear() !== now.getFullYear() && Math.abs(d.getTime() - now.getTime()) > 183 * 86_400_000)
   return clean(dtf(locale, { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}) }).format(d))
 }
 
@@ -105,6 +107,15 @@ export function fmtRelDay(s: ISODate, locale: string, today = todayISO()): strin
   if (diff === 1) return 'Mañana'
   if (diff > 1 && diff < 7) return capitalize(dtf(locale, { weekday: 'long' }).format(parseISO(s)))
   return fmtDay(s, locale)
+}
+
+/** The day inside a sentence: "hoy", "mañana", "el jueves", "el 18 ene". */
+export function fmtOn(s: ISODate, locale: string, today = todayISO()): string {
+  const diff = diffDays(s, today)
+  if (diff === 0) return 'hoy'
+  if (diff === 1) return 'mañana'
+  if (diff === -1) return 'ayer'
+  return `el ${diff > 1 && diff < 7 ? dtf(locale, { weekday: 'long' }).format(parseISO(s)) : fmtDay(s, locale)}`
 }
 
 export function fmtLongDay(s: ISODate, locale: string): string {

@@ -1,25 +1,27 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Camera, ClipboardPaste, Keyboard, Loader2, Mic, MicOff, Sparkles, Square, TriangleAlert } from 'lucide-react'
+import { Camera, CircleCheck, ClipboardPaste, Keyboard, Loader2, Mic, MicOff, Sparkles, Square, TriangleAlert } from 'lucide-react'
 import type { AppData, Tx } from '../data/types'
 import { store, useData } from '../data/store'
-import { goTo, openSheet, useDerived } from '../app/state'
+import { closeSheets, goTo, openSheet, useDerived } from '../app/state'
 import { Sheet } from '../ui/Sheet'
-import { Segmented } from '../ui/Field'
+import { Segmented, useAmountText } from '../ui/Field'
 import { Tile } from '../ui/bits'
 import { toast } from '../ui/toast'
 import { useMoney } from '../ui/Money'
 import { diffDays, fmtRelDay, type ISODate } from '../lib/dates'
-import { parseAmount, currencyDecimals } from '../lib/money'
+import { currencyWord } from '../lib/money'
 import { uid } from '../lib/text'
 import { isDup } from '../engine/dupes'
-import { parseMany, type Parsed } from '../engine/parse'
+import { draftTx, parseMany, type Parsed } from '../engine/parse'
 import { aiError, readBankText, readReceipt, useAI, type Draft } from './ai'
 import { dictationNote, useDictSetup, useDictation } from './voice'
+import { PARTS } from './TxSheet'
+import type { Ends } from './forms'
 
 type Mode = 'text' | 'voice' | 'photo' | 'paste'
 
 /** The web app without a key yet: what the photo and the bank text need, and where to set it. */
-function KeyNeeded({ what, onClose }: { what: string; onClose: () => void }) {
+function KeyNeeded({ what }: { what: string }) {
   return (
     <div className="flex flex-col items-center gap-2 rounded-[20px] border border-dashed border-line px-4 py-6 text-center">
       <Sparkles size={28} className="text-brand" aria-hidden="true" />
@@ -29,7 +31,7 @@ function KeyNeeded({ what, onClose }: { what: string; onClose: () => void }) {
         type="button"
         className="btn btn-primary btn-sm mt-2"
         onClick={() => {
-          onClose()
+          closeSheets()
           goTo('ajustes', 's-ia')
         }}
       >
@@ -48,22 +50,33 @@ interface CapDraft {
   categoryId?: string
   accountId?: string
   toAccountId?: string
+  toAmount?: number
+  months?: number
+  note?: string
+  noRate?: string
   tags: string[]
   include: boolean
   dup: boolean
+  /** Saved already, from the full form. */
+  saved?: boolean
   items?: { name: string; amount: number }[]
 }
 
-const EXAMPLES = ['350 colmado ayer', '+45000 nómina', '3500 súper con tarjeta', '5000 de débito a ahorro', '2000 gasolina y 150 café']
+const EXAMPLES = ['350 colmado ayer', '+45000 nómina', '2000 gasolina y 150 café', '5000 de débito a ahorro']
+const CARD_EXAMPLES = ['pagué la tarjeta 5000', 'nevera 27600 en 12 cuotas']
 
 function fromParsed(p: Parsed, i: number): CapDraft {
-  return { key: `p${i}`, date: p.date, amount: p.amount, type: p.type, payee: p.payee, categoryId: p.categoryId, accountId: p.accountId, toAccountId: p.toAccountId, tags: p.tags, include: true, dup: false }
+  const { amount, type, date, payee, categoryId, accountId, toAccountId, toAmount, months, note, noRate, tags } = p
+  return { key: `p${i}`, amount, type, date, payee, categoryId, accountId, toAccountId, toAmount, months, note, noRate, tags, include: true, dup: false }
 }
 
 function fromAI(d: Draft, data: AppData, fallbackAccount: string | undefined): CapDraft {
   const dup = isDup(data, d)
   return { key: d.id, date: d.date, amount: d.amount || null, type: d.type, payee: d.payee, categoryId: d.categoryId, accountId: d.accountId ?? fallbackAccount, tags: [], include: !dup, dup, items: d.items }
 }
+
+/** What a draft said before any edit: the same line again is the same movement. */
+const says = (d: CapDraft) => `${d.key}|${d.date}|${d.type}|${d.amount}|${d.payee}`
 
 /** Phone photos are large: send at most 1600 px on the long side, as JPEG. */
 async function shrink(file: File): Promise<Blob> {
@@ -84,7 +97,7 @@ async function shrink(file: File): Promise<Blob> {
   }
 }
 
-export function CaptureSheet({ mode: initial = 'text', text: initialText = '', onClose }: { mode?: Mode; text?: string; onClose: () => void }) {
+export function CaptureSheet({ mode: initial = 'text', text: initialText = '', onClose, onDone }: { mode?: Mode; text?: string } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -94,6 +107,8 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
   const [text, setText] = useState(initialText)
   const [edits, setEdits] = useState<Record<string, Partial<CapDraft>>>({})
   const [aiDrafts, setAiDrafts] = useState<CapDraft[]>([])
+  /** What a draft said → the movement it became in the full form. */
+  const [savedAs, setSavedAs] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [paste, setPaste] = useState('')
@@ -117,11 +132,16 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
   )
 
   const live = data.accounts.filter((a) => !a.archived)
+  const examples = live.some((a) => a.type === 'credit') ? [...EXAMPLES.slice(0, 3), ...CARD_EXAMPLES] : EXAMPLES
   const fallbackAccount = live.find((a) => a.liquid)?.id ?? live[0]?.id
   const parsed = mode === 'text' || mode === 'voice' ? parseMany(text, data, today) : []
   const base: CapDraft[] = mode === 'text' || mode === 'voice' ? parsed.map(fromParsed) : aiDrafts
-  const drafts = base.map((d) => ({ ...d, ...edits[d.key] }))
-  const ready = drafts.filter((d) => d.include && d.amount && d.amount > 0 && d.accountId && (d.type !== 'transfer' || (d.toAccountId && d.toAccountId !== d.accountId)))
+  const isSaved = (d: CapDraft) => {
+    const id = savedAs[says(d)]
+    return !!id && data.txs.some((t) => t.id === id)
+  }
+  const drafts = base.map((d) => ({ ...d, ...edits[d.key], saved: isSaved(d) }))
+  const ready = drafts.filter((d) => !d.saved && d.include && draftTx(d, { id: '', source: 'quick', createdAt: 0 }))
   const aiOff = ai.state === 'off'
   // The web app shows what the photo and the bank text can do, even before a key is connected.
   const keyNeeded = ai.needsKey && !ai.byUser
@@ -174,31 +194,25 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
   const save = () => {
     if (!ready.length) return
     const now = Date.now()
-    const txs: Tx[] = ready.map((d, i) => {
-      const t: Tx = {
-        id: uid(),
-        date: d.date,
-        amount: d.amount as number,
-        type: d.type,
-        accountId: d.accountId as string,
-        payee: d.payee.trim() || (d.type === 'transfer' ? 'Transferencia' : (ctx.cat.get(d.categoryId ?? '')?.name ?? 'Movimiento')),
-        source: sourceFor[mode],
-        createdAt: now + i,
-      }
-      if (d.type === 'transfer') t.toAccountId = d.toAccountId
-      else if (d.categoryId) t.categoryId = d.categoryId
-      if (d.tags.length) t.tags = d.tags
-      return t
-    })
+    const txs = ready
+      .map((d, i) => draftTx({ ...d, payee: d.payee.trim() || (d.type === 'transfer' ? '' : (ctx.cat.get(d.categoryId ?? '')?.name ?? '')) }, { id: uid(), source: sourceFor[mode], createdAt: now + i }))
+      .filter((t): t is Tx => !!t)
     store.bulk({ txs })
     toast(txs.length === 1 ? 'Movimiento guardado' : `${txs.length} movimientos guardados`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: txs }) } })
-    onClose()
+    onDone()
   }
 
   const openFull = (d: CapDraft) => {
-    const draft: Partial<Tx> = { date: d.date, type: d.type, payee: d.payee, categoryId: d.categoryId, accountId: d.accountId, toAccountId: d.toAccountId, tags: d.tags, source: sourceFor[mode] }
+    const { date, type, payee, categoryId, accountId, toAccountId, toAmount, months, note, tags } = d
+    const draft: Partial<Tx> = { date, type, payee, categoryId, accountId, toAccountId, toAmount, months, note, tags, source: sourceFor[mode] }
     if (d.amount) draft.amount = d.amount
-    openSheet({ kind: 'tx', draft })
+    const said = base.find((b) => b.key === d.key)
+    const others = drafts.some((x) => x.key !== d.key && x.include && !x.saved)
+    openSheet({ kind: 'tx', draft }, (id) => {
+      // Saved from the full form: with nothing else waiting here, this window is done too.
+      if (id && said && others) setSavedAs((m) => ({ ...m, [says(said)]: id }))
+      else if (id) onDone(id)
+    })
   }
 
   const modes: { value: Mode; label: string }[] = [{ value: 'text', label: 'Escribir' }]
@@ -212,7 +226,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
           <Tile icon="Wallet" color="blue" size={56} />
           <h3 className="mt-4 text-lg">Primero crea una cuenta</h3>
           <p className="mt-1 max-w-[40ch] text-sm text-mute">Cada movimiento sale de una cuenta o entra a ella: efectivo, débito o tarjeta.</p>
-          <button type="button" className="btn btn-primary mt-5" onClick={() => openSheet({ kind: 'account' })}>
+          <button type="button" className="btn btn-primary mt-5" onClick={() => openSheet({ kind: 'account' }, () => requestAnimationFrame(() => inputRef.current?.focus()))}>
             Crear cuenta
           </button>
         </div>
@@ -224,12 +238,13 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
     <Sheet
       open
       onClose={onClose}
+      guard
       title="Agregar"
       subtitle={mode === 'photo' ? 'Tómale una foto a la factura y la IA llena todo.' : mode === 'paste' ? 'Pega notificaciones, SMS o tu estado de cuenta.' : 'Escribe como hablas. Caudal entiende montos, fechas y cuentas.'}
       footer={
         <div className="flex items-center gap-3">
           <span className="text-sm text-mute" aria-live="polite">
-            {drafts.length ? `${ready.length} de ${drafts.length} listos` : ''}
+            {drafts.length ? `${ready.length} de ${drafts.filter((d) => !d.saved).length} listos` : ''}
           </span>
           <button type="button" className="btn btn-primary ml-auto min-w-[140px]" disabled={!ready.length} onClick={save}>
             {ready.length > 1 ? `Guardar ${ready.length}` : 'Guardar'}
@@ -319,7 +334,7 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
             ) : null}
             {!text ? (
               <div className="mt-3 flex flex-wrap gap-2" aria-label="Ejemplos">
-                {EXAMPLES.map((ex) => (
+                {examples.map((ex) => (
                   <button
                     key={ex}
                     type="button"
@@ -338,8 +353,8 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
           </div>
         ) : null}
 
-        {mode === 'photo' && keyNeeded ? <KeyNeeded what="leer tus facturas" onClose={onClose} /> : null}
-        {mode === 'paste' && keyNeeded ? <KeyNeeded what="leer el texto de tu banco" onClose={onClose} /> : null}
+        {mode === 'photo' && keyNeeded ? <KeyNeeded what="leer tus facturas" /> : null}
+        {mode === 'paste' && keyNeeded ? <KeyNeeded what="leer el texto de tu banco" /> : null}
 
         {mode === 'photo' && !keyNeeded ? (
           <div className="flex flex-col gap-3">
@@ -425,6 +440,15 @@ export function CaptureSheet({ mode: initial = 'text', text: initialText = '', o
   )
 }
 
+/** The calendar, also when the click lands on the text of a date field (a computer only opens it from the icon). */
+function openPicker(el: HTMLInputElement) {
+  try {
+    el.showPicker()
+  } catch {
+    /* the browser opens it on its own */
+  }
+}
+
 function DraftCard({
   d,
   data,
@@ -448,16 +472,22 @@ function DraftCard({
 }) {
   const cat = d.categoryId ? data.categories.find((c) => c.id === d.categoryId) : undefined
   const cur = currencyOf(d.accountId)
-  const [amtText, setAmtText] = useState(d.amount ? String(d.amount / 100) : '')
-  const [lastAmt, setLastAmt] = useState(d.amount)
-  if (d.amount !== lastAmt) {
-    setLastAmt(d.amount)
-    if (d.amount !== parseAmount(amtText)) setAmtText(d.amount ? (d.amount / 100).toFixed(currencyDecimals(cur)).replace(/\.00$/, '') : '')
-  }
+  const foreign = cur !== currencyOf(undefined)
+  const onCard = d.type === 'expense' && data.accounts.some((a) => a.id === d.accountId && a.type === 'credit')
+  // What arrives in the other currency was worked out from the amount before.
+  const amount = useAmountText(d.amount, cur, (c) => onEdit({ amount: c && Math.abs(c), ...(d.toAmount ? { toAmount: undefined } : {}) }))
   const cats = data.categories.filter((c) => !c.archived && c.kind === (d.type === 'income' ? 'income' : 'expense'))
   const accounts = data.accounts.filter((a) => !a.archived)
-  const problem = !d.amount ? 'Falta el monto' : !d.accountId ? 'Elige una cuenta' : d.type === 'transfer' && (!d.toAccountId || d.toAccountId === d.accountId) ? 'Elige la cuenta de destino' : ''
+  const problem = !d.amount ? (d.noRate ? `Escribe el monto en ${currencyWord(cur)}: falta poner a cómo está el ${d.noRate}` : 'Falta el monto') : !d.accountId ? 'Elige una cuenta' : d.type === 'transfer' && (!d.toAccountId || d.toAccountId === d.accountId) ? 'Elige la cuenta de destino' : ''
   const future = diffDays(d.date, today) > 0
+  if (d.saved)
+    return (
+      <li className="flex items-center gap-3 rounded-[20px] border border-divider p-3.5">
+        <CircleCheck size={20} className="shrink-0 text-pos" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate font-semibold">{d.payee || cat?.name || 'Movimiento'}</span>
+        <span className="text-sm text-mute">Guardado</span>
+      </li>
+    )
   return (
     <li className={`rounded-[20px] bg-raised p-3.5 anim-rise ${multi && !d.include ? 'opacity-60' : ''}`}>
       <div className="flex items-center gap-3">
@@ -476,20 +506,15 @@ function DraftCard({
         <span className="flex items-center gap-1">
           <span className={`text-sm font-semibold ${d.type === 'income' ? 'text-pos' : 'text-mute'}`} aria-hidden="true">
             {d.type === 'income' ? '+' : d.type === 'transfer' ? '' : '−'}
+            {foreign ? cur : ''}
           </span>
           <input
             className="num w-[92px] rounded-[8px] bg-transparent px-1 py-1 text-right font-semibold outline-none focus:bg-surface"
             inputMode="decimal"
-            value={amtText}
+            autoComplete="off"
             placeholder="0"
             aria-label={`Monto en ${cur}`}
-            onChange={(e) => {
-              const t = e.target.value.replace(/[^\d.,]/g, '')
-              setAmtText(t)
-              const c = parseAmount(t)
-              setLastAmt(c)
-              onEdit({ amount: c })
-            }}
+            {...amount}
           />
         </span>
       </div>
@@ -524,15 +549,27 @@ function DraftCard({
               ))}
           </select>
         ) : null}
+        {onCard ? (
+          <select className="chip pr-2" value={d.months ?? 1} onChange={(e) => onEdit({ months: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })} aria-label="Cuotas">
+            <option value={1}>Un solo pago</option>
+            {[...new Set([...PARTS, ...(d.months ? [d.months] : [])])]
+              .sort((a, b) => a - b)
+              .map((n) => (
+                <option key={n} value={n}>
+                  {n} cuotas
+                </option>
+              ))}
+          </select>
+        ) : null}
         <label className="chip relative">
           <span>{fmtRelDay(d.date, locale, today)}</span>
-          <input type="date" className="absolute inset-0 opacity-0" value={d.date} onChange={(e) => e.target.value && onEdit({ date: e.target.value })} aria-label="Fecha" />
+          <input type="date" className="absolute inset-0 opacity-0" value={d.date} onChange={(e) => e.target.value && onEdit({ date: e.target.value })} onClick={(e) => openPicker(e.currentTarget)} aria-label="Fecha" />
         </label>
         <button type="button" className="chip text-link" onClick={onOpen}>
           Más opciones
         </button>
       </div>
-      {problem || d.dup || future || d.tags.length ? (
+      {problem || d.dup || future || d.note || d.toAmount || d.tags.length ? (
         <div className="mt-2 flex flex-wrap gap-1.5 sm:pl-[48px]">
           {problem ? (
             <span className="badge badge-warn">
@@ -545,6 +582,8 @@ function DraftCard({
             </span>
           ) : null}
           {future ? <span className="badge">Fecha futura</span> : null}
+          {d.toAmount ? <span className="badge">Llegan {money(d.toAmount, { currency: currencyOf(d.toAccountId) })}</span> : null}
+          {d.note ? <span className="badge">{d.note}</span> : null}
           {d.tags.map((t) => (
             <span key={t} className="badge">
               #{t}

@@ -86,6 +86,8 @@ export function encodeTx(t: Tx): unknown[] {
     t.recurringId ?? null,
     t.source,
     t.createdAt,
+    // Only card purchases in instalments carry it: every other movement keeps the shape it has always had.
+    ...(t.months && t.months > 1 ? [t.months] : []),
   ]
 }
 
@@ -110,6 +112,7 @@ export function decodeTx(id: string, a: unknown): Tx | null {
     tags: Array.isArray(a[9]) ? (a[9] as unknown[]).map(String) : undefined,
     splits,
     recurringId: (a[11] as string) ?? undefined,
+    months: typeof a[14] === 'number' && a[14] > 1 ? Math.round(a[14]) : undefined,
     source: (a[12] as Tx['source']) ?? 'manual',
     createdAt: typeof a[13] === 'number' ? a[13] : 0,
   })

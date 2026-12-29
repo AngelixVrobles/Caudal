@@ -37,11 +37,12 @@ function niceTicks(min: number, max: number, count = 4): number[] {
   return out
 }
 
-function useFmt() {
+function useFmt(currency?: string) {
   const s = useSettings()
+  const cur = currency ?? s.baseCurrency
   return {
-    money: (c: number) => fmtMoney(c, s.baseCurrency, s.locale),
-    compact: (c: number) => fmtMoney(c, s.baseCurrency, s.locale, { compact: true }),
+    money: (c: number) => fmtMoney(c, cur, s.locale),
+    compact: (c: number) => fmtMoney(c, cur, s.locale, { compact: true }),
     day: (d: ISODate) => fmtDay(d, s.locale, false),
     locale: s.locale,
   }
@@ -95,9 +96,9 @@ export interface ColumnGroup {
   values: number[]
 }
 
-export function Columns({ groups, series, height = 220, ariaLabel }: { groups: ColumnGroup[]; series: { label: string; color: string }[]; height?: number; ariaLabel: string }) {
+export function Columns({ groups, series, height = 220, ariaLabel, currency }: { groups: ColumnGroup[]; series: { label: string; color: string }[]; height?: number; ariaLabel: string; currency?: string }) {
   const [ref, width] = useWidth<HTMLDivElement>()
-  const f = useFmt()
+  const f = useFmt(currency)
   const [hi, setHi] = useState<number | null>(null)
   const padL = 48
   const padB = 26

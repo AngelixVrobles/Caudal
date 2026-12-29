@@ -1,21 +1,28 @@
 import { useId, useState } from 'react'
 import { ChevronDown, Copy, HandCoins, Plus, Trash2, X } from 'lucide-react'
-import type { AppData, Category, Split, Tx } from '../data/types'
+import type { Account, AppData, Category, Split, Tx } from '../data/types'
 import { store, useData } from '../data/store'
 import { useDerived, openSheet } from '../app/state'
 import { Sheet } from '../ui/Sheet'
 import { AmountInput, Field, Segmented } from '../ui/Field'
 import { AccountSelect, CategorySelect, QuickCats } from '../ui/pickers'
 import { Empty } from '../ui/bits'
+import { focusError } from '../ui/focus'
 import { toast } from '../ui/toast'
 import { useMoney } from '../ui/Money'
-import { addDays, type ISODate } from '../lib/dates'
+import { addDays, fmtDay, type ISODate } from '../lib/dates'
 import { convert } from '../lib/money'
 import { merchantKey, norm, uid } from '../lib/text'
+import { mainOf, nextDay } from '../engine/cards'
+import { between } from '../engine/finance'
 import { defaultAccount, guessCategory } from '../engine/parse'
 import { owedAfterTx } from '../engine/owed'
+import type { Ends } from './forms'
 
 type Kind = 'expense' | 'income' | 'transfer'
+
+/** The parts banks here usually offer for a purchase on a card. */
+export const PARTS = [3, 6, 9, 12, 18, 24, 36]
 
 /** Categories used most in the last 90 days, topped up with the starter order. */
 export function topCategories(data: AppData, kind: 'expense' | 'income', today: ISODate, n = 8): Category[] {
@@ -57,7 +64,7 @@ interface SplitRow {
   amount: number | null
 }
 
-export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; onClose: () => void }) {
+export function TxSheet({ tx, draft, onClose, onDone }: { tx?: Tx; draft?: Partial<Tx> } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -88,6 +95,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
           { key: uid(6), categoryId: undefined, amount: null },
         ],
   )
+  const [months, setMonths] = useState<number | null>(src.months ?? 1)
   const [makeRule, setMakeRule] = useState(false)
   const [tried, setTried] = useState(false)
   const [moreOpen, setMoreOpen] = useState(!!(src.note || src.tags?.length || src.splits?.length))
@@ -96,8 +104,10 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   const from = accountId ? ctx.acc.get(accountId) : undefined
   const to = toAccountId ? ctx.acc.get(toAccountId) : undefined
   const crossCurrency = kind === 'transfer' && !!from && !!to && from.currency !== to.currency
-  const autoTo = crossCurrency && from && to && amount ? convertSafe(amount, from.currency, to.currency, ctx.s.baseCurrency, ctx.s.rates) : null
+  const known = (c: string) => c === ctx.s.baseCurrency || !!ctx.s.rates[c]
+  const autoTo = crossCurrency && from && to && amount && known(from.currency) && known(to.currency) ? between(ctx, amount, from.currency, to.currency) : null
   const toAmt = toAmount ?? autoTo
+  const onCard = kind === 'expense' && !isAdjust && from?.type === 'credit' ? from : undefined
   const catKind = kind === 'income' ? 'income' : 'expense'
   const quick = topCategories(data, catKind, today)
   const payees = recentPayees(data, catKind)
@@ -113,6 +123,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     else if (toAccountId === accountId) errors.to = 'Elige una cuenta distinta a la de origen.'
     if (crossCurrency && (!toAmt || toAmt <= 0)) errors.toAmount = 'Escribe cuánto llegó a la otra cuenta.'
   }
+  if (onCard && (!months || months > 60)) errors.months = 'Escribe cuántas cuotas son, de 2 a 60.'
   if (splitOn && kind !== 'transfer' && amount) {
     if (splits.some((r) => !r.categoryId || !r.amount)) errors.splits = 'Cada división necesita categoría y monto.'
     else if (splitSum !== amount) errors.splits = splitSum < amount ? `Faltan ${money(amount - splitSum)} por dividir.` : `Te pasaste por ${money(splitSum - amount)}.`
@@ -169,6 +180,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     } else if (type !== 'adjust') {
       if (splitOn) t.splits = splits.map((r): Split => ({ categoryId: r.categoryId as string, amount: r.amount as number }))
       else if (categoryId) t.categoryId = categoryId
+      if (onCard && months && months > 1) t.months = months
     }
     if (note.trim()) t.note = note.trim().slice(0, 500)
     if (tagList.length) t.tags = tagList
@@ -179,13 +191,13 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   const save = () => {
     setTried(true)
     const t = build()
-    if (!t) return
+    if (!t) return focusError()
     if (link && tx) {
       const acc = ctx.acc.get(t.accountId)
       const r = owedAfterTx(link, { date: t.date, base: convert(Math.abs(t.amount), acc?.currency ?? ctx.s.baseCurrency, ctx.s.baseCurrency, ctx.s.rates), accountId: t.accountId })
       store.bulk({ removeTxs: [tx], txs: [t], lists: [{ kind: 'receivables', item: r }] })
       toast('Cambios guardados, también en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
-      onClose()
+      onDone(t.id)
       return
     }
     store.saveTx(t, tx)
@@ -196,19 +208,19 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     toast(prev ? 'Cambios guardados' : 'Movimiento guardado', {
       action: { label: 'Deshacer', run: () => (prev ? store.saveTx(prev, t) : store.removeTx(t)) },
     })
-    onClose()
+    onDone(t.id)
   }
   const del = () => {
     if (!tx) return
     if (link) {
       store.bulk({ removeTxs: [tx], lists: [{ kind: 'receivables', item: owedAfterTx(link, null) }] })
       toast(link.role === 'pay' ? 'Pago eliminado: vuelve a contar en lo que te deben' : 'Movimiento eliminado; el préstamo sigue en «Me deben»', { action: { label: 'Deshacer', run: () => store.bulk({ txs: [tx], lists: [{ kind: 'receivables', item: link.r }] }) } })
-      onClose()
+      onDone()
       return
     }
     store.removeTx(tx)
     toast('Movimiento eliminado', { action: { label: 'Deshacer', run: () => store.saveTx(tx) } })
-    onClose()
+    onDone()
   }
   const duplicate = () => {
     if (!tx) return
@@ -216,14 +228,14 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     delete copy.recurringId
     store.saveTx(copy)
     toast('Duplicado con fecha de hoy', { action: { label: 'Deshacer', run: () => store.removeTx(copy) } })
-    onClose()
+    onDone(copy.id)
   }
 
   if (!live.length && !tx) {
     return (
       <Sheet open onClose={onClose} title="Agregar movimiento">
         <Empty icon="Wallet" title="Primero crea una cuenta" body="Cada movimiento sale de una cuenta o entra a ella: efectivo, débito o tarjeta.">
-          <button type="button" className="btn btn-primary" onClick={() => openSheet({ kind: 'account' })}>
+          <button type="button" className="btn btn-primary" onClick={() => openSheet({ kind: 'account' }, (id) => id && pickAcc(id))}>
             <Plus size={18} aria-hidden="true" /> Crear cuenta
           </button>
         </Empty>
@@ -237,6 +249,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
     <Sheet
       open
       onClose={onClose}
+      guard
       title={title}
       footer={
         <div className="flex items-center gap-2">
@@ -275,7 +288,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
                 {link.role === 'out' ? `Es el préstamo a ${link.r.person}` : `Es un pago de ${link.r.person}`}
                 {link.r.concept && link.r.concept !== 'Préstamo' ? ` por ${link.r.concept}` : ''}. Si lo cambias aquí, también cambia en «Me deben».
               </p>
-              <button type="button" className="link mt-1 text-sm" onClick={() => openSheet({ kind: 'owed', owed: link.r })}>
+              <button type="button" className="link mt-1 text-sm" onClick={() => openSheet({ kind: 'owed', owed: link.r }, () => onDone())}>
                 Ver la deuda
               </button>
             </div>
@@ -310,10 +323,10 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
         {kind === 'transfer' && !isAdjust ? (
           <>
             <Field label="Desde" htmlFor={`${fid}-from`} error={err('account')}>
-              <AccountSelect id={`${fid}-from`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" />
+              <AccountSelect id={`${fid}-from`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" ariaInvalid={!!err('account')} />
             </Field>
             <Field label="Hacia" htmlFor={`${fid}-to`} error={err('to')}>
-              <AccountSelect id={`${fid}-to`} value={toAccountId} onChange={setToAccountId} accounts={data.accounts} exclude={accountId} noneLabel="Elige una cuenta" />
+              <AccountSelect id={`${fid}-to`} value={toAccountId} onChange={setToAccountId} accounts={data.accounts} exclude={accountId} noneLabel="Elige una cuenta" ariaInvalid={!!err('to')} />
             </Field>
             {crossCurrency && to && from ? (
               <Field label={`Llegó a ${to.name}`} htmlFor={`${fid}-toamt`} error={err('toAmount')} hint={ctx.s.rates[from.currency] || ctx.s.rates[to.currency] ? 'Calculado con tus tipos de cambio; corrígelo si tu banco usó otro.' : undefined}>
@@ -322,6 +335,7 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
                   value={toAmt}
                   onChange={setToAmount}
                   currency={to.currency}
+                  ariaInvalid={!!err('toAmount')}
                 />
               </Field>
             ) : null}
@@ -362,12 +376,13 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
               </div>
             ) : null}
             <Field label="Cuenta" htmlFor={`${fid}-acc`} error={err('account')}>
-              <AccountSelect id={`${fid}-acc`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" />
+              <AccountSelect id={`${fid}-acc`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" ariaInvalid={!!err('account')} />
             </Field>
+            {onCard ? <PartsField card={onCard} amount={amount} date={date} value={months} onChange={setMonths} error={err('months')} /> : null}
           </>
         ) : (
           <Field label="Cuenta" htmlFor={`${fid}-acc`} error={err('account')}>
-            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" />
+            <AccountSelect id={`${fid}-acc`} value={accountId} onChange={pickAcc} accounts={data.accounts} noneLabel="Elige una cuenta" ariaInvalid={!!err('account')} />
           </Field>
         )}
 
@@ -482,10 +497,55 @@ export function TxSheet({ tx, draft, onClose }: { tx?: Tx; draft?: Partial<Tx>; 
   )
 }
 
-function convertSafe(cents: number, from: string, to: string, base: string, rates: Record<string, number>): number | null {
-  const inBase = convert(cents, from, base, rates)
-  if (to === base) return inBase
-  const r = rates[to]
-  if (!r) return null
-  return Math.round(inBase / r)
+/** A purchase on a card: all at once, or a part of it with each statement. */
+function PartsField({ card, amount, date, value, onChange, error }: { card: Account; amount: number | null; date: ISODate; value: number | null; onChange: (n: number | null) => void; error?: string }) {
+  const { ctx } = useDerived()
+  const money = useMoney()
+  const fid = useId()
+  const [other, setOther] = useState(value !== 1 && value !== null && !PARTS.includes(value))
+  const cutDay = mainOf(ctx, card).cutDay
+  const n = value ?? 0
+  const hint =
+    n > 1 && amount
+      ? `${n} pagos de ${money(Math.round(amount / n), { currency: card.currency })}${cutDay ? `; el primero, en el corte del ${fmtDay(nextDay(date, cutDay), ctx.s.locale)}` : ''}. Si el banco le suma intereses, escribe arriba el total que vas a pagar.`
+      : undefined
+  return (
+    <Field label="Cuotas" htmlFor={fid} error={error} hint={hint}>
+      <div className="flex gap-2">
+        <select
+          id={fid}
+          className="input flex-1"
+          value={other ? 'other' : String(n || 1)}
+          onChange={(e) => {
+            const o = e.target.value === 'other'
+            setOther(o)
+            onChange(o ? null : Number(e.target.value))
+          }}
+        >
+          <option value="1">Un solo pago</option>
+          {PARTS.map((p) => (
+            <option key={p} value={p}>
+              {p} cuotas
+            </option>
+          ))}
+          <option value="other">Otra cantidad</option>
+        </select>
+        {other ? (
+          <input
+            className="input num w-[96px] shrink-0"
+            inputMode="numeric"
+            autoComplete="off"
+            aria-label="Cuántas cuotas"
+            aria-invalid={!!error || undefined}
+            placeholder="Ej. 10"
+            value={value ?? ''}
+            onChange={(e) => {
+              const v = Number(e.target.value.replace(/\D/g, '').slice(0, 2))
+              onChange(v > 1 ? v : null)
+            }}
+          />
+        ) : null}
+      </div>
+    </Field>
+  )
 }

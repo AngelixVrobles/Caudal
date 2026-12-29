@@ -8,6 +8,7 @@ import { AmountInput, Field, Segmented, Toggle } from '../ui/Field'
 import { AccountSelect, CategorySelect, ColorPicker, IconPicker } from '../ui/pickers'
 import { Tile } from '../ui/bits'
 import { Money, useMoney } from '../ui/Money'
+import { focusError } from '../ui/focus'
 import { toast } from '../ui/toast'
 import { ACCOUNT_TYPES, accountTypeInfo, FLEX_LABEL, FREQ_LABEL, GOAL_COLORS, GROUP_LABEL, isDebtType } from '../data/defaults'
 import { CURRENCIES } from '../lib/money'
@@ -16,6 +17,13 @@ import { norm, uid } from '../lib/text'
 import { averages, budgetAmount, goalMonthly, goalSaved, niceRound } from '../engine/finance'
 import { monthlyEquivalent } from '../engine/recurring'
 import type { Freq } from '../data/types'
+import { CardSheet } from './CardSheets'
+
+/** How a window ends: closed as it was, or finished, with the id of what it saved. */
+export interface Ends {
+  onClose: () => void
+  onDone: (savedId?: string) => void
+}
 
 const nextOrder = (items: { order: number }[]) => items.reduce((m, x) => Math.max(m, x.order), -1) + 1
 
@@ -32,19 +40,25 @@ function SaveBar({ onSave, label = 'Guardar', left, disabled }: { onSave?: () =>
 
 // --- Account ------------------------------------------------------------------------------
 
-export function AccountSheet({ account, onClose }: { account?: Account; onClose: () => void }) {
+/** Credit cards have a window of their own. Their other currency is edited with the card it belongs to. */
+export function AccountSheet({ account, draft, ...ends }: { account?: Account; draft?: Partial<Account> } & Ends) {
+  const { accounts } = useData()
+  if ((account ?? draft)?.type !== 'credit') return <PlainAccountSheet account={account} type={draft?.type} {...ends} />
+  return <CardSheet account={accounts.find((a) => a.id === account?.cardOf) ?? account} draft={draft} {...ends} />
+}
+
+function PlainAccountSheet({ account, type: startType = 'checking', onClose, onDone }: { account?: Account; type?: AccountType } & Ends) {
   const data = useData()
   const { ctx, bal, today } = useDerived()
   const fid = useId()
   const [name, setName] = useState(account?.name ?? '')
-  const [type, setType] = useState<AccountType>(account?.type ?? 'checking')
+  const [type, setType] = useState<AccountType>(account?.type ?? startType)
   const [currency, setCurrency] = useState(account?.currency ?? ctx.s.baseCurrency)
   const [balance, setBalance] = useState<number | null>(account ? Math.abs(account.opening) : null)
   const [openingDate, setOpeningDate] = useState<ISODate>(account?.openingDate ?? today)
   const [color, setColor] = useState<ColorKey>(account?.color ?? (['blue', 'teal', 'orange', 'sky', 'pink', 'yellow', 'green'] as ColorKey[])[data.accounts.length % 7])
-  const [icon, setIcon] = useState(account?.icon ?? accountTypeInfo('checking').icon)
+  const [icon, setIcon] = useState(account?.icon ?? accountTypeInfo(startType).icon)
   const [iconTouched, setIconTouched] = useState(!!account)
-  const [creditLimit, setCreditLimit] = useState<number | null>(account?.creditLimit ?? null)
   const [apr, setApr] = useState(account?.apr !== undefined ? String(account.apr) : '')
   const [minPayment, setMinPayment] = useState<number | null>(account?.minPayment ?? null)
   const [dueDay, setDueDay] = useState(account?.dueDay ? String(account.dueDay) : '')
@@ -54,13 +68,19 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
   const nameErr = tried && !name.trim() ? 'Ponle un nombre.' : undefined
 
   const pickType = (t: AccountType) => {
+    if (t === 'credit') {
+      // Its own window, on top of this one: closing it comes back here, saving it ends both.
+      const typed = { name, currency, color, opening: balance ?? 0, type: t }
+      openSheet(account ? { kind: 'account', account: { ...account, ...typed, icon: accountTypeInfo(t).icon } } : { kind: 'account', draft: typed }, onDone)
+      return
+    }
     setType(t)
     if (!iconTouched) setIcon(accountTypeInfo(t).icon)
   }
 
   const save = () => {
     setTried(true)
-    if (!name.trim()) return
+    if (!name.trim()) return focusError()
     const info = accountTypeInfo(type)
     const aprN = Number(apr.replace(',', '.'))
     const dueN = Number(dueDay)
@@ -78,13 +98,12 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
       createdAt: account?.createdAt ?? Date.now(),
     }
     if (account?.archived) a.archived = true
-    if (type === 'credit' && creditLimit) a.creditLimit = creditLimit
     if (debt && Number.isFinite(aprN) && aprN > 0) a.apr = Math.min(300, aprN)
     if (debt && minPayment) a.minPayment = minPayment
     if (debt && dueN >= 1 && dueN <= 31) a.dueDay = Math.round(dueN)
     store.upsert('accounts', a)
     toast(account ? 'Cuenta actualizada' : `Cuenta «${a.name}» creada`)
-    onClose()
+    onDone(a.id)
   }
 
   const archive = () => {
@@ -93,13 +112,13 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
     if (!next.archived) delete next.archived
     store.upsert('accounts', next)
     toast(next.archived ? 'Cuenta archivada' : 'Cuenta restaurada', { action: { label: 'Deshacer', run: () => store.upsert('accounts', account) } })
-    onClose()
+    onDone()
   }
   const del = () => {
     if (!account) return
     store.remove('accounts', account.id)
     toast('Cuenta eliminada', { action: { label: 'Deshacer', run: () => store.upsert('accounts', account) } })
-    onClose()
+    onDone()
   }
 
   const current = account ? (bal.get(account.id) ?? 0) : 0
@@ -108,7 +127,8 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
     <Sheet
       open
       onClose={onClose}
-      title={account ? 'Editar cuenta' : 'Nueva cuenta'}
+      guard
+      title={account ? 'Editar cuenta' : startType === 'loan' ? 'Nuevo préstamo' : 'Nueva cuenta'}
       footer={
         <SaveBar
           onSave={save}
@@ -176,15 +196,10 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
         ) : null}
         {debt ? (
           <div className="grid grid-cols-2 gap-4">
-            {type === 'credit' ? (
-              <Field label="Límite de crédito" htmlFor={`${fid}-l`}>
-                <AmountInput id={`${fid}-l`} value={creditLimit} onChange={setCreditLimit} currency={currency} />
-              </Field>
-            ) : null}
-            <Field label="Tasa anual (%)" htmlFor={`${fid}-apr`} hint="Aparece como «tasa de interés anual» en tu estado de cuenta.">
-              <input id={`${fid}-apr`} className="input num" inputMode="decimal" value={apr} onChange={(e) => setApr(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Ej. 60" />
+            <Field label="Tasa anual (%)" htmlFor={`${fid}-apr`} hint="Está en tu contrato o en tu estado de cuenta.">
+              <input id={`${fid}-apr`} className="input num" inputMode="decimal" value={apr} onChange={(e) => setApr(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Ej. 20" />
             </Field>
-            <Field label="Pago mínimo" htmlFor={`${fid}-min`}>
+            <Field label="Cuota mensual" htmlFor={`${fid}-min`}>
               <AmountInput id={`${fid}-min`} value={minPayment} onChange={setMinPayment} currency={currency} />
             </Field>
             <Field label="Día de pago" htmlFor={`${fid}-due`}>
@@ -213,7 +228,7 @@ export function AccountSheet({ account, onClose }: { account?: Account; onClose:
 
 // --- Adjust balance -----------------------------------------------------------------------------
 
-export function AdjustSheet({ account, onClose }: { account: Account; onClose: () => void }) {
+export function AdjustSheet({ account, onClose, onDone }: { account: Account } & Ends) {
   const { bal, today } = useDerived()
   const money = useMoney()
   const fid = useId()
@@ -226,16 +241,16 @@ export function AdjustSheet({ account, onClose }: { account: Account; onClose: (
     if (target === null) return
     if (diff === 0) {
       toast('El saldo ya coincide')
-      onClose()
+      onDone()
       return
     }
     const t: Tx = { id: uid(), date: today, amount: diff, type: 'adjust', accountId: account.id, payee: 'Ajuste de saldo', source: 'manual', createdAt: Date.now() }
     store.saveTx(t)
     toast('Saldo ajustado', { action: { label: 'Deshacer', run: () => store.removeTx(t) } })
-    onClose()
+    onDone()
   }
   return (
-    <Sheet open onClose={onClose} title={`Ajustar ${account.name}`} subtitle="Escribe lo que dice tu banco hoy. Guardamos la diferencia como un ajuste." footer={<SaveBar onSave={save} label="Ajustar" />}>
+    <Sheet open onClose={onClose} guard title={`Ajustar ${account.name}`} subtitle="Escribe lo que dice tu banco hoy. Guardamos la diferencia como un ajuste." footer={<SaveBar onSave={save} label="Ajustar" />}>
       <div className="flex flex-col gap-4">
         <Field label={debt ? 'Debes hoy' : 'Saldo real hoy'} htmlFor={`${fid}-r`}>
           <AmountInput id={`${fid}-r`} value={real} onChange={setReal} currency={account.currency} large autoFocus />
@@ -259,7 +274,7 @@ const GOAL_KINDS: { id: GoalKind; label: string; icon: string }[] = [
   { id: 'custom', label: 'Otra', icon: 'Target' },
 ]
 
-export function GoalSheet({ goal, onClose }: { goal?: Goal; onClose: () => void }) {
+export function GoalSheet({ goal, onClose, onDone }: { goal?: Goal } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -320,7 +335,7 @@ export function GoalSheet({ goal, onClose }: { goal?: Goal; onClose: () => void 
     if (goal?.archived) g.archived = true
     store.upsert('goals', g)
     toast(goal ? 'Meta actualizada' : 'Meta creada')
-    onClose()
+    onDone()
   }
   const archive = () => {
     if (!goal) return
@@ -328,19 +343,20 @@ export function GoalSheet({ goal, onClose }: { goal?: Goal; onClose: () => void 
     if (!next.archived) delete next.archived
     store.upsert('goals', next)
     toast(next.archived ? 'Meta archivada' : 'Meta restaurada', { action: { label: 'Deshacer', run: () => store.upsert('goals', goal) } })
-    onClose()
+    onDone()
   }
   const del = () => {
     if (!goal) return
     store.remove('goals', goal.id)
     toast('Meta eliminada', { action: { label: 'Deshacer', run: () => store.upsert('goals', goal) } })
-    onClose()
+    onDone()
   }
 
   return (
     <Sheet
       open
       onClose={onClose}
+      guard
       title={goal ? 'Editar meta' : 'Nueva meta'}
       footer={
         <SaveBar
@@ -419,7 +435,7 @@ export function GoalSheet({ goal, onClose }: { goal?: Goal; onClose: () => void 
   )
 }
 
-export function ContributeSheet({ goal, onClose }: { goal: Goal; onClose: () => void }) {
+export function ContributeSheet({ goal, onClose, onDone }: { goal: Goal } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -459,11 +475,11 @@ export function ContributeSheet({ goal, onClose }: { goal: Goal; onClose: () => 
     toast(done ? `¡Completaste «${goal.name}»!` : dir === 'in' ? `Aportaste ${money(amount)}` : `Retiraste ${money(amount)}`, {
       action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'goals', item: goal }], removeTxs: tx ? [tx] : [] }) },
     })
-    onClose()
+    onDone()
   }
 
   return (
-    <Sheet open onClose={onClose} title={goal.name} subtitle={`${money(saved)} de ${money(goal.target)}`} footer={<SaveBar onSave={save} label={dir === 'in' ? 'Aportar' : 'Retirar'} />}>
+    <Sheet open onClose={onClose} guard title={goal.name} subtitle={`${money(saved)} de ${money(goal.target)}`} footer={<SaveBar onSave={save} label={dir === 'in' ? 'Aportar' : 'Retirar'} />}>
       <div className="flex flex-col gap-4">
         <Segmented<'in' | 'out'>
           label="Tipo"
@@ -518,7 +534,7 @@ export function ContributeSheet({ goal, onClose }: { goal: Goal; onClose: () => 
 
 const FREQS = Object.keys(FREQ_LABEL) as Freq[]
 
-export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft?: Partial<Recurring>; onClose: () => void }) {
+export function RecurringSheet({ rec, draft, onClose, onDone }: { rec?: Recurring; draft?: Partial<Recurring> } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -538,10 +554,12 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
   const [tried, setTried] = useState(false)
   const errs = { name: !name.trim() ? 'Ponle un nombre.' : '', amount: !amount ? 'Escribe el monto.' : '' }
   const monthlyEq = amount ? monthlyEquivalent({ amount, freq } as Recurring) : 0
+  // The amount is in the currency of the account it goes through.
+  const currency = ctx.acc.get(accountId ?? '')?.currency ?? ctx.s.baseCurrency
 
   const save = () => {
     setTried(true)
-    if (errs.name || errs.amount || !amount) return
+    if (errs.name || errs.amount || !amount) return focusError()
     const history = rec?.history?.length ? [...rec.history] : [{ date: today, amount }]
     if (rec && rec.amount !== amount) history.push({ date: today, amount })
     const r: Recurring = {
@@ -562,19 +580,20 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
     if (r.subscription && trialEnds) r.trialEnds = trialEnds
     store.upsert('recurring', r)
     toast(rec ? 'Cambios guardados' : type === 'income' ? 'Ingreso fijo agregado' : subscription ? 'Suscripción agregada' : 'Pago fijo agregado')
-    onClose()
+    onDone()
   }
   const del = () => {
     if (!rec) return
     store.remove('recurring', rec.id)
     toast('Eliminado', { action: { label: 'Deshacer', run: () => store.upsert('recurring', rec) } })
-    onClose()
+    onDone()
   }
 
   return (
     <Sheet
       open
       onClose={onClose}
+      guard
       title={rec ? 'Editar recurrente' : type === 'income' ? 'Nuevo ingreso fijo' : 'Nuevo pago fijo'}
       footer={
         <SaveBar
@@ -603,11 +622,11 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
           ]}
         />
         <Field label="Nombre" htmlFor={`${fid}-n`} error={tried ? errs.name : undefined}>
-          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, alquiler, luz'} maxLength={48} autoFocus={!rec && !draft} data-autofocus={!rec && !draft ? '' : undefined} />
+          <input id={`${fid}-n`} className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={type === 'income' ? 'Ej. Nómina' : 'Ej. Netflix, alquiler, luz'} maxLength={48} aria-invalid={(tried && !!errs.name) || undefined} autoFocus={!rec && !draft} data-autofocus={!rec && !draft ? '' : undefined} />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? errs.amount : undefined} hint={monthlyEq && freq !== 'monthly' ? `≈ ${money(monthlyEq)} al mes` : undefined}>
-            <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} currency={ctx.acc.get(accountId ?? '')?.currency} />
+          <Field label="Monto" htmlFor={`${fid}-a`} error={tried ? errs.amount : undefined} hint={monthlyEq && freq !== 'monthly' ? `≈ ${money(monthlyEq, { currency })} al mes` : undefined}>
+            <AmountInput id={`${fid}-a`} value={amount} onChange={setAmount} currency={currency} ariaInvalid={tried && !!errs.amount} />
           </Field>
           <Field label="Frecuencia" htmlFor={`${fid}-f`}>
             <select id={`${fid}-f`} className="input" value={freq} onChange={(e) => setFreq(e.target.value as Freq)}>
@@ -638,7 +657,7 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
             ) : null}
           </>
         ) : null}
-        <Field label="Recordarme" htmlFor={`${fid}-r`}>
+        <Field label="Avisarme" htmlFor={`${fid}-r`} hint="El aviso sale en Inicio cuando abres Caudal.">
           <select id={`${fid}-r`} className="input" value={remindDays} onChange={(e) => setRemindDays(Number(e.target.value))}>
             <option value={0}>El mismo día</option>
             <option value={1}>1 día antes</option>
@@ -655,7 +674,7 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
               {[...rec.history].reverse().map((h, i) => (
                 <li key={`${h.date}-${i}`} className="flex justify-between py-2">
                   <span className="text-mute">{fmtDay(h.date, ctx.s.locale, true)}</span>
-                  <span className="num">{money(h.amount)}</span>
+                  <span className="num">{money(h.amount, { currency })}</span>
                 </li>
               ))}
             </ul>
@@ -668,7 +687,7 @@ export function RecurringSheet({ rec, draft, onClose }: { rec?: Recurring; draft
 
 // --- Budget for one category -------------------------------------------------------------------
 
-export function BudgetSheet({ categoryId, onClose }: { categoryId: string; onClose: () => void }) {
+export function BudgetSheet({ categoryId, onClose, onDone }: { categoryId: string } & Ends) {
   const data = useData()
   const { ctx, lines } = useDerived()
   const money = useMoney()
@@ -699,19 +718,20 @@ export function BudgetSheet({ categoryId, onClose }: { categoryId: string; onClo
     if (rollover) next.rollover = true
     store.upsert('budgets', next)
     toast('Presupuesto guardado', { action: { label: 'Deshacer', run: () => (prev ? store.upsert('budgets', prev) : store.remove('budgets', categoryId)) } })
-    onClose()
+    onDone()
   }
   const del = () => {
     if (!b) return
     store.remove('budgets', categoryId)
     toast('Presupuesto quitado', { action: { label: 'Deshacer', run: () => store.upsert('budgets', b) } })
-    onClose()
+    onDone()
   }
 
   return (
     <Sheet
       open
       onClose={onClose}
+      guard
       title={cat.name}
       subtitle={`Presupuesto · ${fmtPeriod(ctx.period, ctx.s.locale, ctx.s.startDay)}`}
       footer={
@@ -763,7 +783,7 @@ export function BudgetSheet({ categoryId, onClose }: { categoryId: string; onClo
 
 // --- Category --------------------------------------------------------------------------------------
 
-export function CategorySheet({ category, draft, onClose }: { category?: Category; draft?: Partial<Category>; onClose: () => void }) {
+export function CategorySheet({ category, draft, onClose, onDone }: { category?: Category; draft?: Partial<Category> } & Ends) {
   const data = useData()
   const fid = useId()
   const [name, setName] = useState(category?.name ?? '')
@@ -799,7 +819,7 @@ export function CategorySheet({ category, draft, onClose }: { category?: Categor
     if (biz) c.businessId = biz.id
     store.upsert('categories', c)
     toast(category ? 'Categoría actualizada' : 'Categoría creada')
-    onClose()
+    onDone()
   }
   const archive = () => {
     if (!category) return
@@ -808,13 +828,14 @@ export function CategorySheet({ category, draft, onClose }: { category?: Categor
     if (!next.archived) delete next.archived
     store.upsert('categories', next)
     toast(next.archived ? 'Categoría archivada' : 'Categoría restaurada', { action: { label: 'Deshacer', run: () => store.upsert('categories', category) } })
-    onClose()
+    onDone()
   }
 
   return (
     <Sheet
       open
       onClose={onClose}
+      guard
       title={category ? 'Editar categoría' : 'Nueva categoría'}
       footer={
         <SaveBar
@@ -904,7 +925,7 @@ export function CategorySheet({ category, draft, onClose }: { category?: Categor
 
 const BIZ_COLORS: ColorKey[] = ['teal', 'orange', 'sky', 'yellow', 'green', 'pink', 'blue']
 
-export function BusinessSheet({ business, onClose }: { business?: Business; onClose: () => void }) {
+export function BusinessSheet({ business, onClose, onDone }: { business?: Business } & Ends) {
   const data = useData()
   const fid = useId()
   const [name, setName] = useState(business?.name ?? '')
@@ -956,7 +977,7 @@ export function BusinessSheet({ business, onClose }: { business?: Business; onCl
     }
     store.bulk({ lists })
     toast(business ? 'Negocio actualizado' : 'Negocio creado')
-    onClose()
+    onDone()
   }
   const archive = () => {
     if (!business) return
@@ -970,7 +991,7 @@ export function BusinessSheet({ business, onClose }: { business?: Business; onCl
     // Its categories leave the lists with it, and come back with it.
     store.bulk({ lists: [{ kind: 'businesses', item: flip(business) }, ...mine.map((c) => ({ kind: 'categories' as const, item: flip(c) }))] })
     toast(on ? 'Negocio archivado' : 'Negocio restaurado', { action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'businesses', item: business }, ...mine.map((c) => ({ kind: 'categories' as const, item: c }))] }) } })
-    onClose()
+    onDone()
   }
   const del = () => {
     if (!business || used) return
@@ -990,13 +1011,14 @@ export function BusinessSheet({ business, onClose }: { business?: Business; onCl
         run: () => store.bulk({ lists: [{ kind: 'businesses', item: business }, ...mine.map((c) => ({ kind: 'categories' as const, item: c })), ...rules.map((r) => ({ kind: 'rules' as const, item: r })), ...budgets.map((x) => ({ kind: 'budgets' as const, item: x }))] }),
       },
     })
-    onClose()
+    onDone()
   }
 
   return (
     <Sheet
       open
       onClose={onClose}
+      guard
       title={business ? 'Editar negocio' : 'Nuevo negocio'}
       footer={
         <SaveBar

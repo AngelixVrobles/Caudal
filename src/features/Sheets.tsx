@@ -1,9 +1,10 @@
-import { closeSheet, go, useRoute, useUI } from '../app/state'
+import { closeSheet, finishSheet, go, useRoute, useUI, type OpenSheet } from '../app/state'
 import { NAV } from '../app/nav'
 import { Sheet } from '../ui/Sheet'
 import { TxSheet } from './TxSheet'
 import { CaptureSheet } from './Capture'
 import { AccountSheet, AdjustSheet, BudgetSheet, BusinessSheet, CategorySheet, ContributeSheet, GoalSheet, RecurringSheet } from './forms'
+import { CardPaySheet, StatementSheet } from './CardSheets'
 import { OwedNoteSheet, OwedPaySheet, OwedSheet } from './OwedSheets'
 import { SimulateSheet } from './Simulator'
 import { CsvImportSheet } from './CsvImport'
@@ -19,6 +20,7 @@ const SHORTCUTS: [string, string][] = [
   ['G luego I', 'Ir a Inicio'],
   ['G luego M', 'Ir a Movimientos'],
   ['G luego P', 'Ir a Presupuesto'],
+  ['G luego T', 'Ir a Tarjetas'],
   ['G luego E', 'Ir a Metas'],
   ['G luego R', 'Ir a Recurrentes'],
   ['G luego N', 'Ir a Negocios'],
@@ -29,7 +31,7 @@ const SHORTCUTS: [string, string][] = [
   ['G luego A', 'Ir al Asistente'],
   ['G luego S', 'Ir a Ajustes'],
   ['?', 'Ver estos atajos'],
-  ['Esc', 'Cerrar la ventana abierta'],
+  ['Esc', 'Cerrar la ventana y volver a la anterior'],
 ]
 
 function MoreSheet({ onClose }: { onClose: () => void }) {
@@ -81,42 +83,46 @@ function ShortcutsSheet({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** The one place sheets are mounted. Each sheet gets a fresh key so its form state starts clean. */
-export function Sheets() {
-  const { sheet } = useUI()
-  if (!sheet) return null
-  const close = closeSheet
+/** One open window. Closing it goes back to the one it was opened from; finishing it lets that one decide. */
+function Window({ w }: { w: OpenSheet }) {
+  const { sheet } = w
+  const close = () => closeSheet(w.id)
+  const done = (savedId?: string) => finishSheet(w.id, savedId)
   switch (sheet.kind) {
     case 'tx':
-      return <TxSheet key={`tx-${sheet.tx?.id ?? 'new'}`} tx={sheet.tx} draft={sheet.draft} onClose={close} />
+      return <TxSheet tx={sheet.tx} draft={sheet.draft} onClose={close} onDone={done} />
     case 'capture':
-      return <CaptureSheet key={`cap-${sheet.mode ?? 'text'}-${sheet.text ?? ''}`} mode={sheet.mode} text={sheet.text} onClose={close} />
+      return <CaptureSheet mode={sheet.mode} text={sheet.text} onClose={close} onDone={done} />
     case 'account':
-      return <AccountSheet key={`acc-${sheet.account?.id ?? 'new'}`} account={sheet.account} onClose={close} />
+      return <AccountSheet account={sheet.account} draft={sheet.draft} onClose={close} onDone={done} />
+    case 'cardPay':
+      return <CardPaySheet account={sheet.account} onClose={close} onDone={done} />
+    case 'statement':
+      return <StatementSheet account={sheet.account} onClose={close} onDone={done} />
     case 'adjust':
-      return <AdjustSheet key={`adj-${sheet.account.id}`} account={sheet.account} onClose={close} />
+      return <AdjustSheet account={sheet.account} onClose={close} onDone={done} />
     case 'goal':
-      return <GoalSheet key={`goal-${sheet.goal?.id ?? 'new'}`} goal={sheet.goal} onClose={close} />
+      return <GoalSheet goal={sheet.goal} onClose={close} onDone={done} />
     case 'contribute':
-      return <ContributeSheet key={`con-${sheet.goal.id}`} goal={sheet.goal} onClose={close} />
+      return <ContributeSheet goal={sheet.goal} onClose={close} onDone={done} />
     case 'recurring':
-      return <RecurringSheet key={`rec-${sheet.rec?.id ?? 'new'}`} rec={sheet.rec} draft={sheet.draft} onClose={close} />
+      return <RecurringSheet rec={sheet.rec} draft={sheet.draft} onClose={close} onDone={done} />
     case 'budget':
-      return <BudgetSheet key={`bud-${sheet.categoryId}`} categoryId={sheet.categoryId} onClose={close} />
+      return <BudgetSheet categoryId={sheet.categoryId} onClose={close} onDone={done} />
     case 'category':
-      return <CategorySheet key={`cat-${sheet.category?.id ?? 'new'}`} category={sheet.category} draft={sheet.draft} onClose={close} />
+      return <CategorySheet category={sheet.category} draft={sheet.draft} onClose={close} onDone={done} />
     case 'business':
-      return <BusinessSheet key={`biz-${sheet.business?.id ?? 'new'}`} business={sheet.business} onClose={close} />
+      return <BusinessSheet business={sheet.business} onClose={close} onDone={done} />
     case 'owed':
-      return <OwedSheet key={`owed-${sheet.owed?.id ?? 'new'}`} owed={sheet.owed} draft={sheet.draft} onClose={close} />
+      return <OwedSheet owed={sheet.owed} draft={sheet.draft} onClose={close} onDone={done} />
     case 'owedPay':
-      return <OwedPaySheet key={`pay-${sheet.owed.id}`} owed={sheet.owed} onClose={close} />
+      return <OwedPaySheet owed={sheet.owed} onClose={close} onDone={done} />
     case 'owedNote':
-      return <OwedNoteSheet key={`note-${sheet.person}`} person={sheet.person} onClose={close} />
+      return <OwedNoteSheet person={sheet.person} onClose={close} />
     case 'simulate':
       return <SimulateSheet onClose={close} />
     case 'csv':
-      return <CsvImportSheet onClose={close} />
+      return <CsvImportSheet onClose={close} onDone={done} />
     case 'palette':
       return <Palette onClose={close} />
     case 'more':
@@ -124,4 +130,10 @@ export function Sheets() {
     case 'shortcuts':
       return <ShortcutsSheet onClose={close} />
   }
+}
+
+/** The one place windows are mounted, oldest first. Each opening is new, so a form always starts clean. */
+export function Sheets() {
+  const { sheets } = useUI()
+  return sheets.map((w) => <Window key={w.id} w={w} />)
 }

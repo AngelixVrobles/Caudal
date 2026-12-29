@@ -53,11 +53,12 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     ...extra,
   })
   const accounts: Account[] = [
-    acc('demo-nomina', 'Cuenta Popular', 'checking', m(60_000), 'blue', 'Landmark', true),
+    acc('demo-nomina', 'Cuenta Popular', 'checking', m(68_000), 'blue', 'Landmark', true),
     acc('demo-efectivo', 'Efectivo', 'cash', m(3_000), 'green', 'Banknote', true),
     acc('demo-ahorro', 'Ahorro BHD', 'savings', m(75_000), 'teal', 'PiggyBank', false),
-    acc('demo-tdc', 'Visa Banreservas', 'credit', -m(15_000), 'orange', 'CreditCard', false, { creditLimit: m(100_000), apr: 60, minPayment: m(2_800), dueDay: 18 }),
+    acc('demo-tdc', 'Visa Banreservas', 'credit', -m(15_000), 'orange', 'CreditCard', false, { creditLimit: m(100_000), apr: 60, cutDay: 27, dueDay: 18, last4: '4821' }),
     acc('demo-inversion', 'Certificado APAP', 'investment', m(60_000), 'sky', 'TrendingUp', false),
+    acc('demo-tdc2', 'Mastercard BHD', 'credit', 0, 'teal', 'CreditCard', false, { creditLimit: m(60_000), apr: 58, cutDay: 5, dueDay: 28, last4: '0937' }),
   ].map((a, i) => ({ ...a, order: i }))
 
   const txs: Tx[] = []
@@ -152,6 +153,20 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
     scheduled.push({ date: day, run: () => add(day, m(495), 'expense', 'demo-tdc', 'Disney+', 'suscripciones') })
   }
 
+  // A second card, with a fridge bought in 12 payments and little else.
+  const fridge = addMonths(monthDay(14), 2)
+  scheduled.push({ date: fridge, run: () => add(fridge, m(27_600), 'expense', 'demo-tdc2', 'Nevera', 'compras', { months: 12 }) })
+  for (let d = monthDay(21); d <= today; d = addMonths(d, 1)) {
+    const day = d
+    scheduled.push({ date: day, run: () => add(day, m(1_600), 'expense', 'demo-tdc2', 'Sunix', 'transporte') })
+  }
+  for (let d = addMonths(monthDay(17), 1); d <= today; d = addMonths(d, 1)) {
+    const day = d
+    // Its statement: last month's fuel, and one part of the fridge from the first cut after buying it.
+    const asked = m(1_600) + (day > addDays(fridge, 21) ? m(2_300) : 0)
+    scheduled.push({ date: day, run: () => add(day, asked, 'transfer', 'demo-nomina', 'Pago de Mastercard BHD', undefined, { toAccountId: 'demo-tdc2' }) })
+  }
+
   // A small home bakery: orders on Fridays, supplies on Wednesdays, gas for the oven each month.
   // Its own random stream, so the rest of the example stays as it was.
   const rb = rng(5150)
@@ -226,7 +241,7 @@ export function buildDemo(base: Settings, today: ISODate): DemoSet {
       // Pay the whole statement when the account allows it, else as much as it can.
       const owed = Math.max(0, -(bal.get('demo-tdc') ?? 0))
       const pay = Math.min(owed, Math.max(0, free()))
-      if (pay > 0) add(d, pay, 'transfer', 'demo-nomina', 'Pago de tarjeta', undefined, { toAccountId: 'demo-tdc' })
+      if (pay > 0) add(d, pay, 'transfer', 'demo-nomina', 'Pago de Visa Banreservas', undefined, { toAccountId: 'demo-tdc' })
     }
     if ((dt.getDate() === 2 || dt.getDate() === 17) && (bal.get('demo-efectivo') ?? 0) < m(1_800) && free() > m(3_500)) add(d, m(between(2_300, 3_500)), 'transfer', 'demo-nomina', 'Retiro en cajero', undefined, { toAccountId: 'demo-efectivo' })
   }

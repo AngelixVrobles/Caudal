@@ -49,6 +49,19 @@ export function currencyDecimals(code: string): number {
   return nf('en', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2
 }
 
+/** "RD$", "US$", "€": how a currency is written in this locale. */
+export const currencySymbol = (code: string, locale: string) => nf(locale, { style: 'currency', currency: code }).formatToParts(0).find((p) => p.type === 'currency')?.value ?? code
+
+const WORD: Record<string, string> = { DOP: 'pesos', MXN: 'pesos', COP: 'pesos', ARS: 'pesos', CLP: 'pesos', UYU: 'pesos', USD: 'dólares', CAD: 'dólares', EUR: 'euros', GBP: 'libras', BRL: 'reales', PEN: 'soles' }
+/** The currency inside a sentence: "pesos", "dólares". */
+export const currencyWord = (code: string) => WORD[code] ?? code
+
+/** A rate as typed ("61,5"), or null. */
+export function parseRate(raw: string): number | null {
+  const n = Number(raw.replace(/\s/g, '').replace(',', '.'))
+  return raw.trim() && Number.isFinite(n) && n > 0 ? n : null
+}
+
 export const MINUS = '−'
 
 export interface FmtOpts {

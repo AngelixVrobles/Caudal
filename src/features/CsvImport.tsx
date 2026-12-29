@@ -15,6 +15,7 @@ import { norm, prettyPayee, uid } from '../lib/text'
 import { guessCategory } from '../engine/parse'
 import { isDup } from '../engine/dupes'
 import { aiError, categorize, useAI } from './ai'
+import type { Ends } from './forms'
 
 type DateFmt = 'dmy' | 'mdy' | 'ymd'
 interface ColMap {
@@ -161,7 +162,7 @@ function build(data: AppData, rows: string[][], header: boolean, map: ColMap, mo
   return out
 }
 
-export function CsvImportSheet({ onClose }: { onClose: () => void }) {
+export function CsvImportSheet({ onClose, onDone }: Ends) {
   const data = useData()
   const { ctx } = useDerived()
   const ai = useAI()
@@ -252,7 +253,7 @@ export function CsvImportSheet({ onClose }: { onClose: () => void }) {
         }
       })()
     }
-    onClose()
+    onDone()
   }
 
   const colSelect = (k: keyof ColMap, label: string, optional = false) => (
@@ -272,6 +273,7 @@ export function CsvImportSheet({ onClose }: { onClose: () => void }) {
     <Sheet
       open
       onClose={onClose}
+      guard
       title="Importar CSV"
       subtitle="Exporta tus movimientos desde la banca en línea y súbelos aquí."
       wide

@@ -22,6 +22,7 @@ import { lockNow, useLocked, usePinOn } from '../features/pin'
 import { Inicio } from '../screens/Inicio'
 import { Movimientos } from '../screens/Movimientos'
 import { Presupuesto } from '../screens/Presupuesto'
+import { Tarjetas } from '../screens/Tarjetas'
 import { Metas } from '../screens/Metas'
 import { Recurrentes } from '../screens/Recurrentes'
 import { Negocios } from '../screens/Negocios'
@@ -468,6 +469,8 @@ function Screen({ route }: { route: Route }) {
       return <Movimientos key={ui.filterSeq} />
     case 'presupuesto':
       return <Presupuesto />
+    case 'tarjetas':
+      return <Tarjetas />
     case 'metas':
       return <Metas />
     case 'recurrentes':
@@ -548,7 +551,15 @@ export function App() {
 
   return (
     <>
-      <a href="#main" className="skip-link">
+      <a
+        href="#main"
+        className="skip-link"
+        onClick={(e) => {
+          // The hash names the screen: following this link would leave it.
+          e.preventDefault()
+          mainRef.current?.focus()
+        }}
+      >
         Saltar al contenido
       </a>
       <Sidebar route={route} />

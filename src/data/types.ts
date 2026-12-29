@@ -16,11 +16,35 @@ export interface Account {
   liquid: boolean
   creditLimit?: number
   apr?: number
+  /** Loan: its monthly payment. Card: the minimum it usually asks for, when its statement's own is not known. */
   minPayment?: number
+  /** Card or loan: the last day of the month to pay. */
   dueDay?: number
+  /** Card: the day of the month its statement closes («fecha de corte»). */
+  cutDay?: number
+  /** Card: its last four digits, to tell it apart. Never the whole number. */
+  last4?: string
+  /** Card: the last statement, as the bank says. It wins over what the movements add up to. */
+  stmt?: CardStatement
+  /** Card: how they pay it every month, so the app sets that much aside. All of it when missing. */
+  pays?: 'full' | 'min' | 'fixed'
+  /** Card, with `pays: 'fixed'`: how much. */
+  payAmount?: number
+  /** The other currency of a dual card (pesos and dollars on one plastic): the id of its main account. */
+  cardOf?: string
   archived?: boolean
   order: number
   createdAt: number
+}
+
+/** A closed statement of a card, in the card's currency. */
+export interface CardStatement {
+  /** The day it closed. */
+  cut: ISODate
+  /** What it says you owe («balance al corte»). */
+  balance: number
+  /** The minimum it asks for. */
+  min?: number
 }
 
 export type CategoryKind = 'expense' | 'income'
@@ -121,6 +145,8 @@ export interface Tx {
   tags?: string[]
   splits?: Split[]
   recurringId?: string
+  /** A purchase on a card paid in equal parts, one with each statement: how many parts («cuotas»). */
+  months?: number
   source: TxSource
   createdAt: number
 }

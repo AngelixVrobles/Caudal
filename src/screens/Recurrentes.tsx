@@ -10,7 +10,8 @@ import { toast } from '../ui/toast'
 import { FREQ_SHORT } from '../data/defaults'
 import { diffDays, fmtDay, fmtRelDay } from '../lib/dates'
 import { fmtPct } from '../lib/money'
-import { monthlyEquivalent, priceChanges, recurringFromDetected, type Detected } from '../engine/recurring'
+import { recurringBase, recurringCurrency } from '../engine/finance'
+import { monthlyEquivalent, perYear, priceChanges, recurringFromDetected, type Detected } from '../engine/recurring'
 import { DueCard } from './Inicio'
 
 type Tab = 'subs' | 'bills' | 'income' | 'all'
@@ -20,6 +21,7 @@ function RecRow({ r }: { r: Recurring }) {
   const cat = ctx.cat.get(r.categoryId ?? '')
   const raised = r.history.length > 1 && r.history[r.history.length - 1].amount > r.history[r.history.length - 2].amount
   const trial = r.trialEnds && r.trialEnds >= today ? diffDays(r.trialEnds, today) : null
+  const currency = recurringCurrency(ctx, r)
   return (
     <li>
       <button type="button" className={`row-btn ${r.active ? '' : 'opacity-55'}`} onClick={() => openSheet({ kind: 'recurring', rec: r })}>
@@ -44,10 +46,10 @@ function RecRow({ r }: { r: Recurring }) {
           </span>
         </span>
         <span className="text-right">
-          <Money cents={r.type === 'income' ? r.amount : -r.amount} sign={r.type === 'income'} className={`block font-semibold ${r.type === 'income' ? 'text-pos' : ''}`} />
+          <Money cents={r.type === 'income' ? r.amount : -r.amount} currency={currency} sign={r.type === 'income'} className={`block font-semibold ${r.type === 'income' ? 'text-pos' : ''}`} />
           {r.freq !== 'monthly' ? (
             <span className="block text-[12px] text-mute">
-              <Money cents={monthlyEquivalent(r)} /> /mes
+              <Money cents={monthlyEquivalent(r)} currency={currency} /> /mes
             </span>
           ) : null}
         </span>
@@ -106,10 +108,11 @@ export function Recurrentes() {
   const [tab, setTab] = useState<Tab>('all')
   const active = data.recurring.filter((r) => r.active)
   const expenses = active.filter((r) => r.type === 'expense')
-  const monthly = expenses.reduce((a, r) => a + monthlyEquivalent(r), 0)
+  const perMonth = (list: Recurring[]) => list.reduce((a, r) => a + recurringBase(ctx, r, monthlyEquivalent(r)), 0)
+  const monthly = perMonth(expenses)
   const subs = expenses.filter((r) => r.subscription)
-  const subsMonthly = subs.reduce((a, r) => a + monthlyEquivalent(r), 0)
-  const incomeMonthly = active.filter((r) => r.type === 'income').reduce((a, r) => a + monthlyEquivalent(r), 0)
+  const subsMonthly = perMonth(subs)
+  const incomeMonthly = perMonth(active.filter((r) => r.type === 'income'))
   const changes = priceChanges(data, today)
   const trials = subs.filter((r) => r.trialEnds && r.trialEnds >= today && diffDays(r.trialEnds, today) <= 7)
   const dismissed = s.dismissed ?? {}
@@ -157,7 +160,7 @@ export function Recurrentes() {
                   <p className="text-sm">
                     <span className="font-semibold">{c.r.name} subió {fmtPct(c.pct, s.locale)}</span>
                     <span className="block text-mute">
-                      De <Money cents={c.from} /> a <Money cents={c.to} />: <Money cents={(c.to - c.from) * 12} /> más al año.
+                      De <Money cents={c.from} currency={recurringCurrency(ctx, c.r)} /> a <Money cents={c.to} currency={recurringCurrency(ctx, c.r)} />: <Money cents={perYear(c.r, c.to - c.from)} currency={recurringCurrency(ctx, c.r)} /> más al año.
                     </span>
                   </p>
                 </li>
@@ -170,7 +173,7 @@ export function Recurrentes() {
                   <p className="text-sm">
                     <span className="font-semibold">La prueba de {r.name} termina {fmtRelDay(r.trialEnds as string, s.locale, today).toLowerCase()}</span>
                     <span className="block text-mute">
-                      Después te cobrarán <Money cents={r.amount} />. Cancélala antes si no la usas.
+                      Después te cobrarán <Money cents={r.amount} currency={recurringCurrency(ctx, r)} />. Cancélala antes si no la usas.
                     </span>
                   </p>
                 </li>
@@ -205,7 +208,7 @@ export function Recurrentes() {
               ))}
             </ul>
           ) : (
-            <Empty icon="Repeat" title="Nada aquí todavía" body="Agrega alquiler, luz, internet, streaming o tu sueldo. Te avisamos antes de cada cobro y si suben de precio.">
+            <Empty icon="Repeat" title="Nada aquí todavía" body="Agrega alquiler, luz, internet, streaming o tu sueldo. Los verás venir en Inicio y te decimos si suben de precio.">
               <button type="button" className="btn btn-primary btn-sm" onClick={() => openSheet({ kind: 'recurring', draft: tab === 'income' ? { type: 'income' } : tab === 'subs' ? { subscription: true } : undefined })}>
                 <Plus size={16} aria-hidden="true" /> Agregar
               </button>

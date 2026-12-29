@@ -7,7 +7,8 @@ import { derivedFor } from '../app/state'
 import { addDays, isISODate, periodFor, todayISO, type ISODate } from '../lib/dates'
 import { fmtMoney } from '../lib/money'
 import { norm, prettyPayee, uid } from '../lib/text'
-import { summarize, txBase, goalSaved, goalMonthly } from '../engine/finance'
+import { instalments, type CardStatus } from '../engine/cards'
+import { summarize, txBase, goalSaved, goalMonthly, recurringCurrency } from '../engine/finance'
 import { simulate, type PayMode, type SimResult } from '../engine/plan'
 import { defaultAccount, guessCategory } from '../engine/parse'
 import { debtors } from '../engine/owed'
@@ -138,9 +139,9 @@ function context(): { text: string } {
     .map((x) => `${x.person} ${m(x.left)}${x.overdue ? ` (vencido: ${m(x.overdue)})` : x.next ? ` (quedó en pagar el ${x.next})` : ''}`)
     .join('; ')
   const bills = d.soon
-    .filter((u) => u.r.type === 'expense')
-    .slice(0, 6)
-    .map((u) => `${u.r.name} ${m(u.r.amount)} el ${u.date}`)
+    .filter((u) => !u.income)
+    .slice(0, 8)
+    .map((u) => `${u.card ? 'pago de tarjeta ' : ''}${u.name} ${m(u.base)} el ${u.date}`)
     .join('; ')
   const lines = [
     `Hoy es ${today}.${country ? ` País: ${country}.` : ''} Moneda principal: ${s.baseCurrency}. Formato regional: ${s.locale}.${s.name ? ` La persona se llama ${s.name}.` : ''}`,
@@ -151,6 +152,7 @@ function context(): { text: string } {
     ...(biz ? [`Negocios este periodo (sus gastos salen de lo que venden, no del presupuesto personal): ${biz}.`] : []),
     ...(owed ? [`Te deben (préstamos y ventas fiadas; cuenta en el patrimonio; lo que devuelven de un préstamo no es ingreso): ${owed}. Total: ${m(d.worth.owed)}.`] : []),
     `Próximos pagos (14 días): ${bills || 'ninguno'}.`,
+    ...(d.cards.length ? [`Tiene ${d.cards.length === 1 ? '1 tarjeta' : `${d.cards.length} tarjetas`} de crédito: consulta tarjetas_credito antes de hablar de ellas.`] : []),
     `Salud financiera: ${d.health.score}/100.`,
     `Categorías (id=nombre): ${data.categories
       .filter((c) => !c.archived)
@@ -161,7 +163,7 @@ function context(): { text: string } {
       .join(', ')}.`,
     `Cuentas (id=nombre): ${data.accounts
       .filter((a) => !a.archived)
-      .map((a) => `${a.id}=${a.name}`)
+      .map((a) => `${a.id}=${a.name}${a.type === 'credit' ? ' (tarjeta de crédito)' : ''}${a.currency !== s.baseCurrency ? ` (en ${a.currency})` : ''}`)
       .join(', ') || 'ninguna'}.`,
   ]
   return { text: lines.join('\n') }
@@ -172,12 +174,24 @@ Reglas:
 - Usa las herramientas para consultar datos antes de dar cifras. Nunca inventes montos, fechas ni movimientos.
 - Para registrar un movimiento usa proponer_movimiento; para límites de presupuesto, proponer_presupuesto. La persona confirma en la app; no digas que ya quedó guardado.
 - Para preguntas tipo "¿me alcanza?" usa simular_compra.
+- Pagar una tarjeta es una transferencia de una cuenta a la tarjeta, nunca un gasto: las compras ya se contaron al hacerlas.
 - Respuestas breves: 2 a 6 líneas. Puedes usar listas con "- " y **negritas**. No uses tablas ni encabezados.
 - Si te piden algo fuera de finanzas personales, redirige con amabilidad.
 - No des asesoría de inversión específica (qué acción comprar); sí principios generales.
 Contexto actual:`
 
 // --- tools ----------------------------------------------------------------------------------------
+
+const CARD_STATUS: Record<CardStatus, string> = {
+  setup: 'faltan sus fechas de corte y de pago',
+  clear: 'el último corte cerró en cero',
+  paid: 'el último corte está pagado',
+  open: 'por pagar, con tiempo',
+  soon: 'vence en pocos días',
+  today: 'vence hoy',
+  late: 'venció y no hay un pago anotado que cubra el mínimo',
+  financed: 'el mínimo está cubierto y el resto genera intereses',
+}
 
 function makeTools(botId: string): SampleTool[] {
   const addCard = (c: Card) => patch(botId, (m) => ({ cards: [...m.cards, c] }))
@@ -222,7 +236,7 @@ function makeTools(botId: string): SampleTool[] {
           count++
           total += txBase(d.ctx, t)
           if (out.length < lim)
-            out.push({ fecha: t.date, concepto: t.payee, monto: units(t.amount), tipo: t.type, categoria: d.ctx.cat.get(t.categoryId ?? '')?.name ?? null, cuenta: d.ctx.acc.get(t.accountId)?.name ?? null })
+            out.push({ fecha: t.date, concepto: t.payee, monto: units(t.amount), moneda: d.ctx.acc.get(t.accountId)?.currency ?? d.ctx.s.baseCurrency, ...(t.months ? { cuotas: t.months } : {}), tipo: t.type, categoria: d.ctx.cat.get(t.categoryId ?? '')?.name ?? null, cuenta: d.ctx.acc.get(t.accountId)?.name ?? null })
         }
         return { encontrados: count, total: units(total), movimientos: out }
       },
@@ -285,7 +299,7 @@ function makeTools(botId: string): SampleTool[] {
     },
     {
       name: 'metas_y_deudas',
-      description: 'Metas de ahorro (ahorrado, meta, aporte mensual) y deudas (saldo, tasa, pago mínimo).',
+      description: 'Metas de ahorro (ahorrado, meta, aporte mensual), préstamos (saldo, tasa, cuota) y suscripciones. Las tarjetas están en tarjetas_credito.',
       inputSchema: { type: 'object', properties: {} },
       execute: () => {
         noteTool('Revisó metas y deudas')
@@ -293,9 +307,36 @@ function makeTools(botId: string): SampleTool[] {
         return {
           metas: data.goals.filter((g) => !g.archived).map((g) => ({ nombre: g.name, ahorrado: units(goalSaved(g)), meta: units(g.target), fecha: g.targetDate ?? null, aporte_mensual: units(goalMonthly(g, d.today)) })),
           deudas: data.accounts
-            .filter((a) => !a.archived && (a.type === 'credit' || a.type === 'loan'))
-            .map((a) => ({ nombre: a.name, saldo: units(Math.max(0, -(d.bal.get(a.id) ?? 0))), tasa_anual: a.apr ?? null, pago_minimo: a.minPayment ? units(a.minPayment) : null, limite: a.creditLimit ? units(a.creditLimit) : null })),
-          suscripciones: data.recurring.filter((r) => r.active && r.subscription).map((r) => ({ nombre: r.name, monto: units(r.amount), frecuencia: r.freq })),
+            .filter((a) => !a.archived && a.type === 'loan')
+            .map((a) => ({ nombre: a.name, moneda: a.currency, saldo: units(Math.max(0, -(d.bal.get(a.id) ?? 0))), tasa_anual: a.apr ?? null, cuota: a.minPayment ? units(a.minPayment) : null })),
+          suscripciones: data.recurring.filter((r) => r.active && r.subscription).map((r) => ({ nombre: r.name, monto: units(r.amount), moneda: recurringCurrency(d.ctx, r), frecuencia: r.freq })),
+        }
+      },
+    },
+    {
+      name: 'tarjetas_credito',
+      description: 'Tarjetas de crédito: lo que se debe, cuánto pagar para no generar intereses y hasta qué día, el mínimo, el corte, el límite y las compras en cuotas.',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => {
+        noteTool('Revisó tus tarjetas')
+        const { d } = ctxNow()
+        return {
+          tarjetas: d.cards.map((c) => ({
+            nombre: c.account.name,
+            moneda: c.currency,
+            estado: CARD_STATUS[c.status],
+            debe_hoy: units(c.debt),
+            ultimo_corte: c.cut,
+            pagar_para_no_generar_intereses: units(c.left),
+            pagar_hasta: c.due,
+            minimo_que_falta: units(c.minLeft),
+            minimo_estimado: c.minFrom === 'estimate',
+            comprado_despues_del_corte: units(c.fresh),
+            proximo_corte: c.nextCut,
+            limite: c.limit === null ? null : units(c.limit),
+            tasa_anual: c.apr,
+            cuotas: instalments(c).map((p) => ({ compra: p.tx.payee, van: p.done, de: p.months, cada_una: units(p.part), falta: units(p.left) })),
+          })),
         }
       },
     },
@@ -322,7 +363,7 @@ function makeTools(botId: string): SampleTool[] {
     },
     {
       name: 'proponer_movimiento',
-      description: 'Propone registrar un gasto, ingreso o transferencia. La persona lo confirma en la app.',
+      description: 'Propone registrar un gasto, ingreso o transferencia, en la moneda de la cuenta. La persona lo confirma en la app.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -333,6 +374,7 @@ function makeTools(botId: string): SampleTool[] {
           cuenta: { type: 'string', description: 'id o nombre de la cuenta' },
           cuenta_destino: { type: 'string', description: 'solo para transferencias' },
           fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' },
+          cuotas: { type: 'number', description: 'solo para compras con tarjeta de crédito en cuotas: cuántas son; el monto es el total' },
         },
         required: ['monto', 'tipo'],
       },
@@ -354,6 +396,8 @@ function makeTools(botId: string): SampleTool[] {
         } else {
           const c = findCat(data, i.categoria, type) ?? data.categories.find((x) => x.id === guessCategory(data, payee, type).id)
           if (c) tx.categoryId = c.id
+          const months = Math.round(Number(i.cuotas) || 0)
+          if (months > 1 && months <= 60 && type === 'expense' && data.accounts.some((a) => a.id === acc && a.type === 'credit')) tx.months = months
         }
         addCard({ kind: 'tx', id: uid(8), tx, status: 'pending' })
         return { propuesto: true, nota: 'Se muestra una tarjeta para que la persona confirme.' }

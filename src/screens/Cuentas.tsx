@@ -2,32 +2,43 @@ import { useState } from 'react'
 import { ArrowLeftRight, ChevronRight, List, Plus, Scale } from 'lucide-react'
 import type { Account } from '../data/types'
 import { useData } from '../data/store'
-import { go, openSheet, showTxs, useDerived } from '../app/state'
+import { go, goTo, openSheet, showTxs, useDerived } from '../app/state'
 import { BigMoney, Money } from '../ui/Money'
 import { Avatar, Empty, Meter, PageHead, SectionHead, Stat, Tile } from '../ui/bits'
 import { ChartCard, LineArea } from '../charts/charts'
 import { accountTypeInfo, isDebtType } from '../data/defaults'
 import { fmtMonth } from '../lib/dates'
+import { fmtPct } from '../lib/money'
+import { cardGroups, usageTone } from '../engine/cards'
 import { netWorthSeries, toBase } from '../engine/finance'
+import { CardBadge } from '../features/CardBits'
 import { debtors } from '../engine/owed'
 
 function AccountRow({ a }: { a: Account }) {
-  const { bal, ctx } = useDerived()
+  const { bal, ctx, cards } = useDerived()
   const b = bal.get(a.id) ?? 0
+  // A card in use has its own screen, with what it asks for and its windows.
+  const card = cards.find((c) => c.account.id === a.id)
   const debt = isDebtType(a.type)
   const used = debt ? Math.max(0, -b) : 0
-  const util = a.creditLimit ? used / a.creditLimit : 0
+  // Its limit holds what is owed in both currencies.
+  const line = card && cardGroups(ctx, cards).find((g) => g.id === a.id)
   const foreign = a.currency !== ctx.s.baseCurrency
   return (
     <li className="py-1">
       <div className="flex items-center gap-1">
-        <button type="button" className="row-btn flex-1" onClick={() => openSheet({ kind: 'account', account: a })}>
+        <button type="button" className="row-btn flex-1" onClick={() => (card ? goTo('tarjetas', `tarjeta-${a.cardOf && ctx.acc.has(a.cardOf) ? a.cardOf : a.id}`) : openSheet({ kind: 'account', account: a }))}>
           <Tile icon={a.icon} color={a.color} />
           <span className="min-w-0 flex-1">
             <span className="line-clamp-2 wrap-break-word font-medium">{a.name}</span>
             <span className="block truncate text-[13px] text-mute">
-              {[a.dueDay ? `Paga el día ${a.dueDay}` : '', accountTypeInfo(a.type).label, foreign ? a.currency : ''].filter(Boolean).join(' · ')}
+              {[a.dueDay && !card ? `Paga el día ${a.dueDay}` : '', accountTypeInfo(a.type).label, a.last4 ? `•••• ${a.last4}` : '', foreign ? a.currency : ''].filter(Boolean).join(' · ')}
             </span>
+            {card ? (
+              <span className="mt-1 block">
+                <CardBadge c={card} />
+              </span>
+            ) : null}
           </span>
           <span className="text-right">
             <Money cents={debt ? -used : b} currency={a.currency} className={`block font-semibold ${b < 0 && !debt ? 'text-neg' : ''}`} />
@@ -42,18 +53,25 @@ function AccountRow({ a }: { a: Account }) {
           <List size={18} aria-hidden="true" />
         </button>
       </div>
-      {a.type === 'credit' && a.creditLimit ? (
-        <div className="mb-2 ml-[52px] mr-12">
-          <Meter value={used} max={a.creditLimit} tone={util > 0.5 ? 'neg' : util > 0.3 ? 'warn' : 'brand'} label={`Uso de la línea de ${a.name}: ${Math.round(util * 100)}%`} height={6} />
-          <div className="mt-1 flex justify-between text-[12px] text-mute">
-            <span>Usas {Math.round(util * 100)}%</span>
-            <span>
-              Disponible <Money cents={Math.max(0, a.creditLimit - used)} currency={a.currency} />
-            </span>
-          </div>
-        </div>
-      ) : null}
+      {line && line.limit !== null && line.free !== null ? <LimitLine used={line.used} limit={line.limit} free={line.free} a={a} /> : null}
     </li>
+  )
+}
+
+function LimitLine({ used, limit, free, a }: { used: number; limit: number; free: number; a: Account }) {
+  const { ctx } = useDerived()
+  const share = used / limit
+  const tone = usageTone(share)
+  return (
+    <div className="mb-2 ml-[52px] mr-12">
+      <Meter value={used} max={limit} tone={tone === 'pos' ? 'brand' : tone} label={`Uso del límite de ${a.name}`} height={6} />
+      <div className="mt-1 flex justify-between text-[12px] text-mute">
+        <span>Usas {fmtPct(share, ctx.s.locale)}</span>
+        <span>
+          Disponible <Money cents={Math.max(0, free)} currency={a.currency} />
+        </span>
+      </div>
+    </div>
   )
 }
 

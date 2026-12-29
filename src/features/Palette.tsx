@@ -1,8 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, Eye, EyeOff, FileSpreadsheet, HandCoins, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Store, Sun, Target, Zap } from 'lucide-react'
+import { ArrowLeftRight, Calculator, Camera, ClipboardPaste, CornerDownLeft, CreditCard, Eye, EyeOff, FileSpreadsheet, HandCoins, Keyboard, Landmark, Maximize2, Minimize2, Moon, Plus, Repeat, Search, Store, Sun, Target, Zap } from 'lucide-react'
 import type { Tx } from '../data/types'
 import { store, useData, useSettings } from '../data/store'
-import { go, openSheet, togglePrivacy, useDerived, useUI } from '../app/state'
+import { closeSheets, go, openSheet, togglePrivacy, useDerived, useUI, type SheetState } from '../app/state'
 import { NAV } from '../app/nav'
 import { resolveMode } from '../app/theme'
 import { Sheet } from '../ui/Sheet'
@@ -10,7 +10,7 @@ import { toast } from '../ui/toast'
 import { useMoney } from '../ui/Money'
 import { fmtRelDay } from '../lib/dates'
 import { norm, uid } from '../lib/text'
-import { parseMany } from '../engine/parse'
+import { draftTx, parseMany } from '../engine/parse'
 import { canFullscreen, toggleFullscreen, useFullscreen } from './fullscreen'
 import { useAI } from './ai'
 import { WEB } from '../app/target'
@@ -27,10 +27,13 @@ interface Item {
 
 const ic = (C: typeof Search) => <C size={18} aria-hidden="true" />
 
+/** Something new: the X comes back here, and once it is saved there is nothing left to do here. */
+const start = (sheet: SheetState) => openSheet(sheet, closeSheets)
+
 export function Palette({ onClose }: { onClose: () => void }) {
   const data = useData()
   const s = useSettings()
-  const { ctx, today } = useDerived()
+  const { ctx, today, cards } = useDerived()
   const { privacy } = useUI()
   const full = useFullscreen()
   const ai = useAI()
@@ -48,10 +51,19 @@ export function Palette({ onClose }: { onClose: () => void }) {
   if (parsed.length && data.accounts.length) {
     const label =
       parsed.length === 1
-        ? `${parsed[0].type === 'income' ? 'Ingreso' : parsed[0].type === 'transfer' ? 'Transferencia' : 'Gasto'} de ${money(parsed[0].amount ?? 0)} · ${parsed[0].payee || 'sin concepto'}`
+        ? `${parsed[0].type === 'income' ? 'Ingreso' : parsed[0].type === 'transfer' ? 'Transferencia' : 'Gasto'} de ${money(parsed[0].amount ?? 0, { currency: ctx.acc.get(parsed[0].accountId ?? '')?.currency })} · ${parsed[0].payee || 'sin concepto'}`
         : `Agregar ${parsed.length} movimientos`
     const hint = parsed
-      .map((p) => [p.type !== 'transfer' ? (ctx.cat.get(p.categoryId ?? '')?.name ?? 'Sin categoría') : null, ctx.acc.get(p.accountId ?? '')?.name, fmtRelDay(p.date, s.locale, today)].filter(Boolean).join(' · '))
+      .map((p) =>
+        [
+          p.type !== 'transfer' ? (ctx.cat.get(p.categoryId ?? '')?.name ?? 'Sin categoría') : null,
+          [ctx.acc.get(p.accountId ?? '')?.name, p.type === 'transfer' ? ctx.acc.get(p.toAccountId ?? '')?.name : null].filter(Boolean).join(' → '),
+          p.months ? `${p.months} cuotas` : null,
+          fmtRelDay(p.date, s.locale, today),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      )
       .join('  |  ')
     items.push({
       id: 'quick-add',
@@ -61,16 +73,10 @@ export function Palette({ onClose }: { onClose: () => void }) {
       icon: ic(Zap),
       run: () => {
         const now = Date.now()
-        const txs: Tx[] = parsed.map((p, i) => {
-          const t: Tx = { id: uid(), date: p.date, amount: p.amount as number, type: p.type, accountId: p.accountId as string, payee: p.payee || 'Movimiento', source: 'quick', createdAt: now + i }
-          if (p.type === 'transfer') {
-            if (p.toAccountId) t.toAccountId = p.toAccountId
-          } else if (p.categoryId) t.categoryId = p.categoryId
-          if (p.tags.length) t.tags = p.tags
-          return t
-        })
-        if (txs.some((t) => t.type === 'transfer' && !t.toAccountId)) {
-          openSheet({ kind: 'capture', text: q })
+        const txs = parsed.map((p, i) => draftTx(p, { id: uid(), source: 'quick', createdAt: now + i })).filter((t): t is Tx => !!t)
+        // Something is still missing: the window for adding says what.
+        if (txs.length < parsed.length) {
+          start({ kind: 'capture', text: q })
           return
         }
         store.bulk({ txs })
@@ -78,28 +84,32 @@ export function Palette({ onClose }: { onClose: () => void }) {
         onClose()
       },
     })
-    items.push({ id: 'quick-review', group: 'Agregar al instante', label: 'Revisar antes de guardar', icon: ic(CornerDownLeft), run: () => openSheet({ kind: 'capture', text: q }) })
+    items.push({ id: 'quick-review', group: 'Agregar al instante', label: 'Revisar antes de guardar', icon: ic(CornerDownLeft), run: () => start({ kind: 'capture', text: q }) })
   }
 
   // 2. Actions.
   const mode = resolveMode(s.theme)
   const actions: Item[] = [
-    { id: 'a-new', group: 'Acciones', label: 'Agregar movimiento', hint: 'N', icon: ic(Plus), run: () => openSheet({ kind: 'capture' }), keywords: 'nuevo gasto ingreso capturar' },
+    { id: 'a-new', group: 'Acciones', label: 'Agregar movimiento', hint: 'N', icon: ic(Plus), run: () => start({ kind: 'capture' }), keywords: 'nuevo gasto ingreso capturar' },
     // Reading a photo or a bank text takes the AI.
     ...(ai.offer
       ? [
-          { id: 'a-photo', group: 'Acciones', label: 'Escanear factura', icon: ic(Camera), run: () => openSheet({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura ticket' },
-          { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => openSheet({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },
+          { id: 'a-photo', group: 'Acciones', label: 'Escanear factura', icon: ic(Camera), run: () => start({ kind: 'capture', mode: 'photo' }), keywords: 'foto recibo factura ticket' },
+          { id: 'a-paste', group: 'Acciones', label: 'Pegar movimientos del banco', icon: ic(ClipboardPaste), run: () => start({ kind: 'capture', mode: 'paste' }), keywords: 'sms notificacion estado de cuenta' },
         ]
       : []),
-    { id: 'a-transfer', group: 'Acciones', label: 'Transferencia entre cuentas', icon: ic(ArrowLeftRight), run: () => openSheet({ kind: 'tx', draft: { type: 'transfer' } }), keywords: 'mover pasar dinero' },
+    { id: 'a-transfer', group: 'Acciones', label: 'Transferencia entre cuentas', icon: ic(ArrowLeftRight), run: () => start({ kind: 'tx', draft: { type: 'transfer' } }), keywords: 'mover pasar dinero' },
     { id: 'a-sim', group: 'Acciones', label: '¿Me alcanza?', hint: 'Simular una compra', icon: ic(Calculator), run: () => openSheet({ kind: 'simulate' }), keywords: 'simular comprar cuotas sin intereses credito' },
-    { id: 'a-csv', group: 'Acciones', label: 'Importar CSV del banco', icon: ic(FileSpreadsheet), run: () => openSheet({ kind: 'csv' }), keywords: 'excel archivo' },
-    { id: 'a-goal', group: 'Acciones', label: 'Nueva meta de ahorro', icon: ic(Target), run: () => openSheet({ kind: 'goal' }), keywords: 'ahorrar objetivo' },
-    { id: 'a-acc', group: 'Acciones', label: 'Nueva cuenta', icon: ic(Landmark), run: () => openSheet({ kind: 'account' }), keywords: 'banco tarjeta efectivo' },
-    { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => openSheet({ kind: 'recurring' }), keywords: 'recurrente netflix alquiler renta' },
-    { id: 'a-biz', group: 'Acciones', label: 'Nuevo negocio', icon: ic(Store), run: () => openSheet({ kind: 'business' }), keywords: 'empresa emprendimiento venta colmado ganancia' },
-    { id: 'a-owed', group: 'Acciones', label: 'Anotar quién me debe', icon: ic(HandCoins), run: () => openSheet({ kind: 'owed' }), keywords: 'me deben prestamo prestar fiado cobrar cuenta por cobrar credito' },
+    { id: 'a-csv', group: 'Acciones', label: 'Importar CSV del banco', icon: ic(FileSpreadsheet), run: () => start({ kind: 'csv' }), keywords: 'excel archivo' },
+    { id: 'a-goal', group: 'Acciones', label: 'Nueva meta de ahorro', icon: ic(Target), run: () => start({ kind: 'goal' }), keywords: 'ahorrar objetivo' },
+    ...(cards.some((c) => c.debt > 0)
+      ? [{ id: 'a-pay', group: 'Acciones', label: 'Anotar pago de tarjeta', icon: ic(CreditCard), run: () => start({ kind: 'cardPay', account: (cards.find((c) => c.debt > 0) ?? cards[0]).account }), keywords: 'pagar pague abonar visa mastercard credito minimo corte' }]
+      : []),
+    { id: 'a-card', group: 'Acciones', label: 'Nueva tarjeta de crédito', icon: ic(CreditCard), run: () => start({ kind: 'account', draft: { type: 'credit' } }), keywords: 'agregar visa mastercard banco corte limite' },
+    { id: 'a-acc', group: 'Acciones', label: 'Nueva cuenta', icon: ic(Landmark), run: () => start({ kind: 'account' }), keywords: 'banco tarjeta efectivo' },
+    { id: 'a-rec', group: 'Acciones', label: 'Nuevo pago fijo o suscripción', icon: ic(Repeat), run: () => start({ kind: 'recurring' }), keywords: 'recurrente netflix alquiler renta' },
+    { id: 'a-biz', group: 'Acciones', label: 'Nuevo negocio', icon: ic(Store), run: () => start({ kind: 'business' }), keywords: 'empresa emprendimiento venta colmado ganancia' },
+    { id: 'a-owed', group: 'Acciones', label: 'Anotar quién me debe', icon: ic(HandCoins), run: () => start({ kind: 'owed' }), keywords: 'me deben prestamo prestar fiado cobrar cuenta por cobrar credito' },
     { id: 'a-priv', group: 'Acciones', label: privacy ? 'Mostrar montos' : 'Ocultar montos', hint: 'P', icon: privacy ? ic(Eye) : ic(EyeOff), run: () => (togglePrivacy(), onClose()), keywords: 'privacidad modo privado' },
     {
       id: 'a-theme',

@@ -3,12 +3,15 @@ import type { Account, AppData, Business, Category, Goal, Receivable, Recurring,
 import { useData, useSettings } from '../data/store'
 import { todayISO, type ISODate } from '../lib/dates'
 import * as F from '../engine/finance'
+import { comingUp, type Coming } from '../engine/agenda'
+import { cardStates, type CardState } from '../engine/cards'
 import { buildInsights, health, type Health, type Insight } from '../engine/insights'
-import { detectRecurring, dueToConfirm, upcoming, type Detected, type Upcoming } from '../engine/recurring'
+import { detectRecurring, dueToConfirm, type Detected } from '../engine/recurring'
+import { navigate } from './layers'
 
 // --- Routes (plain #name hashes) ---------------------------------------------------
 
-export const ROUTES = ['inicio', 'movimientos', 'presupuesto', 'metas', 'recurrentes', 'negocios', 'cuentas', 'reportes', 'deudas', 'medeben', 'asistente', 'ajustes'] as const
+export const ROUTES = ['inicio', 'movimientos', 'presupuesto', 'tarjetas', 'metas', 'recurrentes', 'negocios', 'cuentas', 'reportes', 'deudas', 'medeben', 'asistente', 'ajustes'] as const
 export type Route = (typeof ROUTES)[number]
 
 const readRoute = (): Route => {
@@ -37,7 +40,7 @@ export function useRoute(): Route {
 }
 
 export function go(r: Route) {
-  if (location.hash !== `#${r}`) location.hash = r
+  navigate(`#${r}`)
   route = r
   for (const f of routeSubs) f()
   window.scrollTo({ top: 0 })
@@ -65,7 +68,9 @@ export function goTo(r: Route, section: string) {
 export type SheetState =
   | { kind: 'tx'; tx?: Tx; draft?: Partial<Tx> }
   | { kind: 'capture'; mode?: 'text' | 'voice' | 'photo' | 'paste'; text?: string }
-  | { kind: 'account'; account?: Account }
+  | { kind: 'account'; account?: Account; draft?: Partial<Account> }
+  | { kind: 'cardPay'; account: Account }
+  | { kind: 'statement'; account: Account }
   | { kind: 'adjust'; account: Account }
   | { kind: 'goal'; goal?: Goal }
   | { kind: 'contribute'; goal: Goal }
@@ -92,15 +97,23 @@ export interface TxFilter {
   uncategorized?: boolean
 }
 
+/** One open window. The last one is on top; the ones before it wait underneath, with what was typed in them. */
+export interface OpenSheet {
+  id: number
+  sheet: SheetState
+  /** Runs when the window finishes (saved, archived, deleted), with the id of what it saved. */
+  onDone?: (savedId?: string) => void
+}
+
 interface UIState {
-  sheet: SheetState | null
+  sheets: readonly OpenSheet[]
   filter: TxFilter
   /** Bumped on every filter request so the list screen starts from it. */
   filterSeq: number
   privacy: boolean
 }
 
-let ui: UIState = { sheet: null, filter: {}, filterSeq: 0, privacy: readPrivacy() }
+let ui: UIState = { sheets: [], filter: {}, filterSeq: 0, privacy: readPrivacy() }
 const uiSubs = new Set<() => void>()
 function setUI(p: Partial<UIState>) {
   ui = { ...ui, ...p }
@@ -115,8 +128,24 @@ export function useUI(): UIState {
     () => ui,
   )
 }
-export const openSheet = (sheet: SheetState) => setUI({ sheet })
-export const closeSheet = () => setUI({ sheet: null })
+let sheetSeq = 0
+/** Opens a window. Over another one, that one waits underneath and comes back when this one closes. */
+export function openSheet(sheet: SheetState, onDone?: OpenSheet['onDone']) {
+  setUI({ sheets: [...ui.sheets, { id: ++sheetSeq, sheet, onDone }] })
+}
+/** The X, Esc, a tap outside or Back: this window goes, the one it was opened from stays. */
+export function closeSheet(id: number) {
+  const i = ui.sheets.findIndex((x) => x.id === id)
+  if (i >= 0) setUI({ sheets: ui.sheets.slice(0, i) })
+}
+/** The window did its job. The one it was opened from decides what comes next; by default it comes back. */
+export function finishSheet(id: number, savedId?: string) {
+  const done = ui.sheets.find((x) => x.id === id)?.onDone
+  closeSheet(id)
+  done?.(savedId)
+}
+/** Every window at once, to the screen behind them. */
+export const closeSheets = () => setUI({ sheets: [] })
 export const setFilter = (filter: TxFilter) => setUI({ filter, filterSeq: ui.filterSeq + 1 })
 export function showTxs(filter: TxFilter) {
   setUI({ filter, filterSeq: ui.filterSeq + 1 })
@@ -167,6 +196,8 @@ export interface Derived {
   ctx: F.Ctx
   today: ISODate
   bal: Map<string, number>
+  /** The credit cards in use, the most urgent first. */
+  cards: CardState[]
   worth: F.Worth
   cur: F.Summary
   lines: F.BudgetLine[]
@@ -176,13 +207,15 @@ export interface Derived {
   health: Health
   detected: Detected[]
   due: Recurring[]
-  soon: Upcoming[]
+  /** What is coming in the next 14 days: scheduled payments and income, and the cards to pay. */
+  soon: Coming[]
 }
 
 export function derive(data: AppData, s: Settings, today: ISODate): Derived {
   const ctx = F.makeCtx(data, s, today)
   const bal = F.balances(ctx)
-  const worth = F.worth(ctx, bal)
+  const cards = cardStates(ctx, bal)
+  const worth = F.worth(ctx, bal, today, cards)
   const cur = F.summarize(ctx, ctx.period.start, ctx.period.end)
   const lines = F.budgetLines(ctx, ctx.period, cur)
   const sts = F.safeToSpend(ctx, worth)
@@ -192,16 +225,17 @@ export function derive(data: AppData, s: Settings, today: ISODate): Derived {
     ctx,
     today,
     bal,
+    cards,
     worth,
     cur,
     lines,
     sts,
     fc,
     detected,
-    insights: buildInsights(ctx, cur, lines, fc, sts, detected),
-    health: health(ctx, worth, lines, fc),
+    insights: buildInsights(ctx, cur, lines, fc, sts, detected, cards),
+    health: health(ctx, worth, lines, fc, cards),
     due: dueToConfirm(data, today),
-    soon: upcoming(data, today, 14),
+    soon: comingUp(ctx, worth.dues, 14),
   }
 }
 

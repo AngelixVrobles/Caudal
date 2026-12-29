@@ -1,12 +1,14 @@
 // Turns a line like "350 colmado ayer con visa #casa" into a transaction draft.
-import type { AppData, Account, Tx } from '../data/types'
-import { MERCHANTS, KEYWORDS } from '../data/defaults'
-import { parseAmount } from '../lib/money'
+import type { AppData, Account, AccountType, Tx } from '../data/types'
+import { isDebtType, MERCHANTS, KEYWORDS } from '../data/defaults'
+import { convert, fmtMoney, parseAmount } from '../lib/money'
 import { addDays, daysInMonth, parseISO, toISO, type ISODate } from '../lib/dates'
 import { merchantKey, norm, prettyPayee } from '../lib/text'
+import { dueAfter, nextDay, prevDay } from './cards'
 
 export interface Parsed {
   raw: string
+  /** In the currency of the account it leaves or enters. Null when it was not said, or cannot be worked out. */
   amount: number | null
   type: 'expense' | 'income' | 'transfer'
   date: ISODate
@@ -16,7 +18,18 @@ export interface Parsed {
   categorySource?: 'rule' | 'history' | 'business' | 'merchant' | 'keyword' | 'type'
   accountId?: string
   toAccountId?: string
+  /** What arrives, when it was said in the currency of the account it goes to. */
+  toAmount?: number
+  /** "en 12 cuotas", on a card. */
+  months?: number
+  note?: string
+  /** Said in this currency, and there is no rate to turn it into the account's. */
+  noRate?: string
   tags: string[]
+  /** The line pays something ("pagué…"): so do its other parts. */
+  pays?: boolean
+  /** The account it names is what it pays, not what it pays with: the other parts do not take it. */
+  settles?: boolean
 }
 
 interface Tok {
@@ -34,16 +47,27 @@ const MONTHS: Record<string, number> = {
 const INCOME_WORDS = new Set(['cobre', 'recibi', 'ingreso', 'ingresaron', 'depositaron', 'pagaron', 'gane', 'vendi', 'me'])
 /** Pay words: they make a line income and also name its category, so they stay in the text. */
 const SALARY_WORDS = new Set(['nomina', 'sueldo', 'salario', 'quincena', 'regalia', 'bonificacion', 'aguinaldo'])
-const STRONG_INCOME = new Set(['cobre', 'recibi', 'ingreso', 'ingresaron', 'depositaron', 'gane', 'vendi', ...SALARY_WORDS])
+/** Money back, which also names its category. */
+const REFUND_WORDS = new Set(['reembolso', 'reintegro', 'cashback'])
+const STRONG_INCOME = new Set(['cobre', 'recibi', 'ingreso', 'ingresaron', 'depositaron', 'gane', 'vendi', ...SALARY_WORDS, ...REFUND_WORDS])
 const TRANSFER_WORDS = new Set(['transferi', 'transferencia', 'transfiere', 'pase', 'movi', 'traspaso', 'traspase', 'mande'])
 const EXPENSE_WORDS = new Set(['gaste', 'pague', 'compre', 'cargo', 'gasto', 'pago', 'compra'])
+const BUY_WORDS = new Set(['gaste', 'compre', 'gasto', 'compra', 'cargo'])
+/** With a card or a loan named, and nothing bought, they pay it off: money that moves, not a new expense. */
+const PAY_WORDS = new Set(['pague', 'pago', 'pagar', 'abone', 'abono', 'abonar', 'salde', 'liquide'])
+/** What such a line may also say without meaning anything else: "pagué el mínimo de la visa". */
+const PAY_FILL = new Set(['minimo', 'total', 'completo', 'completa', 'todo', 'corte', 'cuota', 'deuda', 'balance', 'mes'])
+/** Cash that comes out of an account, and goes into one. */
+const CASH_OUT = new Set(['retire', 'retiro', 'saque', 'avance'])
+const CASH_IN = new Set(['deposite'])
+const CASH_FILL = new Set(['cajero', 'atm', 'cash', 'efectivo', 'dinero', 'cuarto', 'cuartos'])
 const STOP = new Set([
   'en', 'de', 'del', 'con', 'por', 'para', 'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'al', 'mi', 'mis', 'y', 'a',
   'que', 'me', 'se', 'lo', 'le', 'su', 'sus', 'pesos', 'peso', 'dolares', 'dolar', 'euros', 'euro', 'soles', 'dop', 'rd', 'rd$', 'us$', '$',
   'usd', 'eur', 'mxn',
   'hoy', 'ayer', 'fue', 'fueron', 'este', 'esta', 'pasado', 'pasada', 'como', 'desde', 'hacia',
 ])
-const GENERIC_ACCOUNT_WORDS = new Set(['cuenta', 'tarjeta', 'de', 'del', 'credito', 'debito', 'mi', 'la', 'el', 'ahorro', 'banco'])
+const GENERIC_ACCOUNT_WORDS = new Set(['cuenta', 'tarjeta', 'de', 'del', 'credito', 'debito', 'mi', 'la', 'el', 'ahorro', 'banco', 'prestamo'])
 
 function tokenize(s: string): Tok[] {
   return s
@@ -147,7 +171,17 @@ interface AmountHit {
   idx: number
   cents: number
   marked: boolean
+  /** The currency it was said in, when it was. "$" and "pesos" are the account's own. */
+  currency?: string
 }
+
+const CURRENCY_WORDS: Record<string, string> = {
+  'us$': 'USD', usd: 'USD', dolar: 'USD', dolares: 'USD', '€': 'EUR', eur: 'EUR', euro: 'EUR', euros: 'EUR', '£': 'GBP', 'rd$': 'DOP', rd: 'DOP', dop: 'DOP',
+}
+
+const UNIT = /^(pesos?|dolar(es)?|euros?|soles?|dop|rd\$?|us\$|usd|eur|mxn|bs|lps)$/
+/** "12 dólares", "2 mil pesos": there it is the money, not a word of «Ahorro en dólares». */
+const isUnit = (toks: Tok[], i: number) => UNIT.test(toks[i].n) && /^\D?\d[\d.,]*(k|mil)?$|^(mil|k)$/.test(toks[i - 1]?.n ?? '')
 
 function findAmounts(toks: Tok[]): AmountHit[] {
   const hits: AmountHit[] = []
@@ -159,23 +193,28 @@ function findAmounts(toks: Tok[]): AmountHit[] {
     let cents = parseAmount(m[3])
     if (cents === null) continue
     let marked = !!(m[2] || m[5])
+    let currency = CURRENCY_WORDS[m[2] ?? ''] ?? CURRENCY_WORDS[m[5] ?? '']
     const next = toks[i + 1]
     if (m[4] || (next && (next.n === 'mil' || next.n === 'k'))) {
       cents *= 1000
       marked = true
       if (!m[4] && next) next.used = true
     }
-    if (next && /^(pesos?|dolares?|euros?|soles?|dop|rd\$?|us\$|usd|eur|mxn|bs|lps)$/.test(next.n)) {
+    // "2 mil dólares": the currency comes after the thousands.
+    const unit = next?.used ? toks[i + 2] : next
+    if (unit && UNIT.test(unit.n)) {
       marked = true
-      next.used = true
+      unit.used = true
+      currency ??= CURRENCY_WORDS[unit.n]
     }
     // "RD$ 500": the symbol on its own, just before the number
     const prev = toks[i - 1]
     if (prev && !prev.used && /^(\$|rd\$?|us\$|€)$/.test(prev.n)) {
       marked = true
       prev.used = true
+      currency ??= CURRENCY_WORDS[prev.n]
     }
-    hits.push({ idx: i, cents, marked })
+    hits.push({ idx: i, cents, marked, currency })
   }
   return hits
 }
@@ -188,41 +227,107 @@ function accountWords(a: Account): string[] {
     .filter((w) => w.length >= 3 && !GENERIC_ACCOUNT_WORDS.has(w))
 }
 
-function findAccounts(toks: Tok[], accounts: Account[]): { id: string; idx: number; role: 'from' | 'to' | 'any' }[] {
-  const out: { id: string; idx: number; role: 'from' | 'to' | 'any' }[] = []
-  const live = accounts.filter((a) => !a.archived)
+/** Common words for a kind of account: "con la tarjeta", "en efectivo". In "tarjeta de débito" the last one decides. */
+const KIND_WORDS: Record<string, AccountType> = {
+  efectivo: 'cash', cash: 'cash', tarjeta: 'credit', credito: 'credit', tdc: 'credit', debito: 'checking', tdd: 'checking', ahorro: 'savings', ahorros: 'savings', prestamo: 'loan',
+}
+const ARTICLES = new Set(['la', 'el', 'mi', 'las', 'los', 'mis'])
+type Role = 'from' | 'to' | 'with' | 'in' | 'any'
+const ROLES: Record<string, Role> = { de: 'from', desde: 'from', del: 'from', a: 'to', al: 'to', hacia: 'to', para: 'to', con: 'with', en: 'in' }
+
+interface Found {
+  id: string
+  role: Role
+}
+
+/** With several cards, the one that "la tarjeta" alone means: to pay, the one whose payment comes first; to buy, the one used most. */
+function likelyCard(data: AppData, cards: Account[], today: ISODate, paying: boolean): Account {
+  if (paying) {
+    const rank = (a: Account) => {
+      const cut = a.cutDay ? prevDay(today, a.cutDay) : addDays(today, -20)
+      const paid = data.txs.some((t) => t.type === 'transfer' && t.toAccountId === a.id && t.date > cut)
+      return `${paid ? 1 : 0}${!a.dueDay ? '9' : a.cutDay ? dueAfter(cut, a.dueDay) : nextDay(today, a.dueDay)}`
+    }
+    return cards.reduce((x, y) => (rank(y) < rank(x) ? y : x))
+  }
+  const since = addDays(today, -90)
+  const uses = (a: Account) => data.txs.reduce((n, t) => (t.type === 'expense' && t.accountId === a.id && t.date >= since ? n + 1 : n), 0)
+  return cards.reduce((x, y) => (uses(y) > uses(x) ? y : x))
+}
+
+/** The accounts a line names, by their own words ("visa", "popular") or by their kind ("tarjeta", "efectivo"). */
+function findAccounts(toks: Tok[], data: AppData, today: ISODate, paying: boolean, parts: boolean): Found[] {
+  const out: Found[] = []
+  // The other currency of a card goes by its main name: which of the two is meant is settled by the currency.
+  const live = data.accounts.filter((a) => !a.archived && !a.cardOf)
+  const own = new Map(live.map((a) => [a.id, accountWords(a)]))
   for (let i = 0; i < toks.length; i++) {
-    const k = toks[i]
-    if (k.used) continue
-    let hit: Account | undefined
-    for (const a of live) if (accountWords(a).includes(k.n)) hit = a
-    if (!hit) {
-      if (k.n === 'efectivo' || k.n === 'cash') hit = live.find((a) => a.type === 'cash')
-      else if (k.n === 'tarjeta' || k.n === 'credito' || k.n === 'tdc') hit = live.find((a) => a.type === 'credit')
-      else if (k.n === 'debito' || k.n === 'tdd') hit = live.find((a) => a.type === 'checking')
-      else if (k.n === 'ahorro' || k.n === 'ahorros') hit = live.find((a) => a.type === 'savings')
+    if (toks[i].used || isUnit(toks, i)) continue
+    let best: { a: Account; end: number; score: number } | undefined
+    for (const a of live) {
+      const words = own.get(a.id) ?? []
+      let end = i
+      let names = 0
+      let kind: AccountType | undefined
+      for (let j = i; j < toks.length && !toks[j].used && !isUnit(toks, j); j++) {
+        const n = toks[j].n
+        if (words.includes(n)) names++
+        else if (KIND_WORDS[n]) kind = KIND_WORDS[n]
+        // "tarjeta de crédito", "tarjeta de la popular": only between two words that count.
+        else if (j === i || !GENERIC_ACCOUNT_WORDS.has(n)) break
+        else continue
+        end = j + 1
+      }
+      // A loan by its kind alone only when the line pays it: "préstamo a Juan" is money that Juan owes.
+      const fits = kind === a.type && (kind !== 'loan' || paying)
+      if (end === i || (!names && !fits)) continue
+      // "popular" can be the account or the card: what is paid is a debt, and only a card takes instalments.
+      const score = names * 10 + (fits ? 5 : 0) + (paying ? Number(isDebtType(a.type)) : parts ? Number(a.type === 'credit') : 0)
+      if (!best || score > best.score) best = { a, end, score }
     }
-    if (!hit) continue
-    k.used = true
-    const startIdx = i
-    // swallow "tarjeta de crédito" style tails
-    while (toks[i + 1] && !toks[i + 1].used && (GENERIC_ACCOUNT_WORDS.has(toks[i + 1].n) || accountWords(hit).includes(toks[i + 1].n))) {
-      if (toks[i + 1].n === 'de' && !toks[i + 2]) break
-      toks[i + 1].used = true
-      i++
+    if (!best) {
+      // "con tarjeta" and no card to charge: the debit one.
+      const debit = toks[i].n === 'tarjeta' && !paying ? live.find((a) => a.type === 'checking') : undefined
+      if (!debit) continue
+      best = { a: debit, end: i + 1, score: 5 }
     }
-    let role: 'from' | 'to' | 'any' = 'any'
-    let j = startIdx - 1
-    while (j >= 0 && toks[j].used && GENERIC_ACCOUNT_WORDS.has(toks[j].n)) j--
-    const prep = toks[j]
-    if (prep && !prep.used) {
-      if (prep.n === 'de' || prep.n === 'desde') role = 'from'
-      else if (prep.n === 'a' || prep.n === 'al' || prep.n === 'hacia' || prep.n === 'para') role = 'to'
-      if (['con', 'en', 'de', 'desde', 'a', 'al', 'hacia', 'para', 'mi'].includes(prep.n)) prep.used = true
+    if (best.score <= 6 && best.a.type === 'credit') {
+      const cards = live.filter((a) => a.type === 'credit')
+      if (cards.length > 1) best.a = likelyCard(data, cards, today, paying)
     }
-    out.push({ id: hit.id, idx: i, role })
+    for (let j = i; j < best.end; j++) toks[j].used = true
+    // What comes before it says which way the money goes: "a la cuenta de ahorro", "con mi visa".
+    let j = i - 1
+    for (; j >= 0; j--) {
+      const n = toks[j].n
+      if (ARTICLES.has(n) || n === 'cuenta' || n === 'banco') toks[j].used = true
+      else if ((n === 'de' || n === 'en') && (toks[j - 1]?.n === 'cuenta' || toks[j - 1]?.n === 'banco')) toks[j].used = true
+      else break
+    }
+    // "a crédito" is how it was bought, not where the money went.
+    const role = j >= 0 && toks[j].n === 'a' && toks[i].n === 'credito' ? 'with' : (j >= 0 && ROLES[toks[j].n]) || 'any'
+    if (role !== 'any') toks[j].used = true
+    out.push({ id: best.a.id, role })
+    i = best.end - 1
   }
   return out
+}
+
+/** "en 12 cuotas", "a 6 meses sin intereses": how many parts a purchase is paid in. */
+function findMonths(toks: Tok[]): number | undefined {
+  for (let i = 0; i + 1 < toks.length; i++) {
+    const n = toks[i].n
+    const word = toks[i + 1].n
+    const prep = toks[i - 1]?.n
+    if (!/^\d{1,2}$/.test(n) || !/^(cuotas?|meses|pagos)$/.test(word)) continue
+    const said = prep === 'en' || prep === 'a'
+    if (Number(n) < 2 || Number(n) > 60 || (!said && !word.startsWith('cuota'))) continue
+    toks[i].used = toks[i + 1].used = true
+    if (said) toks[i - 1].used = true
+    if ((toks[i + 2]?.n === 'sin' || toks[i + 2]?.n === 'con') && /^interes(es)?$/.test(toks[i + 3]?.n ?? '')) toks[i + 2].used = toks[i + 3].used = true
+    return Number(n)
+  }
+  return undefined
 }
 
 // --- categories -----------------------------------------------------------------
@@ -340,8 +445,14 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     type = 'income'
     typeFromWord = true
   }
+  let months = findMonths(toks)
   const date = findDate(toks, today)
 
+  const payWord = toks.find((k) => !k.used && PAY_WORDS.has(k.n))
+  const pays = !!payWord || !!inherit?.pays
+  const bought = toks.some((k) => BUY_WORDS.has(k.n))
+  const cashOut = toks.find((k) => !k.used && CASH_OUT.has(k.n))
+  const cashIn = toks.find((k) => !k.used && CASH_IN.has(k.n))
   for (const k of toks) {
     if (k.used) continue
     if (TRANSFER_WORDS.has(k.n)) {
@@ -353,38 +464,70 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
         type = 'income'
         typeFromWord = true
       }
-      if (!SALARY_WORDS.has(k.n)) k.used = true
+      if (!SALARY_WORDS.has(k.n) && !REFUND_WORDS.has(k.n)) k.used = true
     } else if (EXPENSE_WORDS.has(k.n)) {
       k.used = true
     }
   }
   if (!typeFromWord && toks.some((k) => k.n === 'me') && toks.some((k) => k.n === 'pagaron' || k.n === 'depositaron')) type = 'income'
 
-  const accs = findAccounts(toks, data.accounts)
+  const accs = findAccounts(toks, data, today, pays && type !== 'income', !!months)
   const hits = findAmounts(toks)
   let amount: number | null = null
+  let said: string | undefined
   if (hits.length) {
     const pick = hits.find((h) => h.marked) ?? hits.reduce((a, b) => (b.cents > a.cents ? b : a))
     amount = Math.abs(pick.cents)
+    said = pick.currency
     toks[pick.idx].used = true
     if (toks[pick.idx].n.startsWith('-')) type = 'expense'
     for (const h of hits) if (h !== pick && h.cents < 100 * 100 && /^\d{1,2}$/.test(toks[h.idx].n)) toks[h.idx].used = false
   }
 
+  const acc = (id: string | undefined) => data.accounts.find((a) => a.id === id)
+  const owes = (f: Found) => isDebtType(acc(f.id)?.type ?? 'cash')
+  /** Whether the line says something else besides these words: a shop, a thing. */
+  const alone = (fill?: Set<string>) => toks.every((k) => k.used || !k.n || STOP.has(k.n) || k === payWord || k === cashOut || k === cashIn || fill?.has(k.n))
+  const useUp = (fill: Set<string>) => {
+    for (const k of toks) if (k === payWord || k === cashOut || k === cashIn || fill.has(k.n)) k.used = true
+  }
+  /** Where the money for a transfer usually comes from, leaving one account out. */
+  const source = (not?: string) => defaultAccount({ ...data, accounts: data.accounts.filter((a) => a.id !== not) }, today, 'transfer')
+
   let accountId: string | undefined
   let toAccountId: string | undefined
-  if (accs.length >= 2) {
-    const from = accs.find((a) => a.role === 'from') ?? accs[0]
-    const to = accs.find((a) => a.role === 'to' && a.id !== from.id) ?? accs.find((a) => a.id !== from.id)
-    accountId = from.id
+  let name = ''
+  const cash = data.accounts.find((a) => a.type === 'cash' && !a.archived)
+  const debt = type === 'income' || bought ? undefined : accs.find((f) => owes(f) && f.role !== 'with' && (pays || f.role === 'to'))
+  const notCash = accs.find((f) => f.id !== cash?.id)
+  if (debt && alone(PAY_FILL)) {
+    // "pagué la visa 5000", "5000 a la tarjeta": it pays what is owed. It was spent the day of the purchase.
+    type = 'transfer'
+    useUp(PAY_FILL)
+    toAccountId = debt.id
+    accountId = accs.find((f) => f !== debt && !owes(f))?.id
+    name = `Pago de ${acc(debt.id)?.name ?? 'tarjeta'}`
+  } else if (cash && type !== 'income' && (cashOut || cashIn) && alone(CASH_FILL) && (notCash || source(cash.id))) {
+    // "retiré 2000", "deposité 5000 en el popular": the same money, in another place.
+    type = 'transfer'
+    const bank = notCash?.id ?? source(cash.id)
+    ;[accountId, toAccountId] = cashIn ? [cash.id, bank] : [bank, cash.id]
+    name = cashIn ? 'Depósito' : cashOut?.n === 'avance' ? 'Avance de efectivo' : 'Retiro de efectivo'
+    useUp(CASH_FILL)
+  } else if (accs.length >= 2) {
+    // Paying two cards in one line takes nothing out of either.
+    const from = accs.find((a) => a.role === 'from' || a.role === 'with') ?? accs.find((a) => !pays || !owes(a))
+    const to = accs.find((a) => a.role === 'to' && a.id !== from?.id) ?? accs.find((a) => a.id !== from?.id)
+    accountId = from?.id
     toAccountId = to?.id
     if (toAccountId) type = 'transfer'
   } else if (accs.length === 1) {
-    if (type === 'transfer' && accs[0].role === 'to') toAccountId = accs[0].id
-    else accountId = accs[0].id
+    // "5000 al ahorro", and nothing else: it goes from one account to another.
+    if (accs[0].role === 'to' && (type === 'transfer' || (type === 'expense' && !bought && alone()))) {
+      type = 'transfer'
+      toAccountId = accs[0].id
+    } else accountId = accs[0].id
   }
-  if (type === 'transfer' && !accountId) accountId = defaultAccount(data, today, 'transfer')
-  if (type === 'transfer' && accountId === toAccountId) toAccountId = undefined
 
   const rest = toks.filter((k) => !k.used)
   const words = rest.map((k) => k.n).filter((n) => n && !STOP.has(n))
@@ -393,7 +536,7 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     .map((k) => k.o.replace(/^[+]/, ''))
     .join(' ')
   const merchant = matchMerchant(norm(restText))
-  let payee = merchant ? merchant[0] : prettyPayee(restText)
+  let payee = name || (merchant ? merchant[0] : prettyPayee(restText))
 
   let categoryId: string | undefined
   let categorySource: Parsed['categorySource']
@@ -412,7 +555,53 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     else if (categoryId) payee = data.categories.find((c) => c.id === categoryId)?.name ?? ''
   }
 
-  return {
+  // --- the account, when it was not named, and the currency ---
+  const live = data.accounts.filter((a) => !a.archived)
+  /** The same card in the currency that was said, when it has one. */
+  const sideIn = (id: string, cur: string) => {
+    const a = acc(id)
+    const main = a?.cardOf ?? id
+    return a?.currency === cur ? id : (live.find((x) => x.currency === cur && (x.id === main || x.cardOf === main))?.id ?? id)
+  }
+  if (!accountId && inherit?.type === type && !inherit.settles) accountId = inherit.accountId
+  if (!accountId && type === 'expense' && months) {
+    const cards = live.filter((a) => a.type === 'credit' && !a.cardOf)
+    if (cards.length) accountId = likelyCard(data, cards, today, false).id
+  }
+  if (!accountId && type !== 'transfer' && said && live.some((a) => a.currency === said)) {
+    const same = live.filter((a) => a.currency === said)
+    const used = data.txs.find((t) => t.type === type && same.some((a) => a.id === t.accountId))
+    accountId = used?.accountId ?? (type === 'expense' ? same.find((a) => a.type === 'credit')?.id : undefined) ?? defaultAccount({ ...data, accounts: same }, today, type)
+  }
+  accountId ??= type === 'transfer' ? source(toAccountId) : defaultAccount(data, today, type)
+  if (said && accountId) accountId = sideIn(accountId, said)
+  if (said && toAccountId) toAccountId = sideIn(toAccountId, said)
+  if (type === 'transfer' && accountId === toAccountId) toAccountId = undefined
+
+  const s = data.settings
+  let toAmount: number | undefined
+  let note: string | undefined
+  let noRate: string | undefined
+  const cur = acc(accountId)?.currency
+  if (s && said && cur && amount && said !== cur) {
+    // "42 dólares" on an account in pesos is not 42 pesos.
+    const known = (c: string) => c === s.baseCurrency || !!s.rates[c]
+    if (type === 'transfer' && acc(toAccountId)?.currency === said) toAmount = amount
+    else note = fmtMoney(amount, said, s.locale)
+    if (known(said) && known(cur)) {
+      const base = convert(amount, said, s.baseCurrency, s.rates)
+      amount = cur === s.baseCurrency ? base : Math.round(base / s.rates[cur])
+    } else {
+      amount = null
+      noRate = said
+    }
+  }
+  if (months && (type !== 'expense' || acc(accountId)?.type !== 'credit')) {
+    if (type === 'expense') note = [note, `En ${months} cuotas`].filter(Boolean).join(' · ')
+    months = undefined
+  }
+
+  const out: Parsed = {
     raw,
     amount,
     type,
@@ -421,10 +610,33 @@ export function parseOne(raw: string, data: AppData, today: ISODate, inherit?: P
     payee,
     categoryId,
     categorySource,
-    accountId: accountId ?? (inherit?.type === type ? inherit?.accountId : undefined) ?? defaultAccount(data, today, type),
+    accountId,
     toAccountId,
     tags: tags.length ? tags : (inherit?.tags ?? []),
   }
+  if (toAmount) out.toAmount = toAmount
+  if (months) out.months = months
+  if (note) out.note = note
+  if (noRate) out.noRate = noRate
+  if (pays) out.pays = true
+  if (debt && type === 'expense') out.settles = true
+  return out
+}
+
+/** The movement a line becomes. Null while something is missing. */
+export function draftTx(p: Pick<Parsed, 'amount' | 'type' | 'date' | 'payee' | 'categoryId' | 'accountId' | 'toAccountId' | 'toAmount' | 'months' | 'note' | 'tags'>, rest: Pick<Tx, 'id' | 'source' | 'createdAt'>): Tx | null {
+  if (!p.amount || p.amount <= 0 || !p.accountId || (p.type === 'transfer' && (!p.toAccountId || p.toAccountId === p.accountId))) return null
+  const t: Tx = { ...rest, date: p.date, amount: p.amount, type: p.type, accountId: p.accountId, payee: p.payee.trim() || (p.type === 'transfer' ? 'Transferencia' : 'Movimiento') }
+  if (p.type === 'transfer') {
+    t.toAccountId = p.toAccountId
+    if (p.toAmount) t.toAmount = p.toAmount
+  } else {
+    if (p.categoryId) t.categoryId = p.categoryId
+    if (p.type === 'expense' && p.months) t.months = p.months
+  }
+  if (p.note) t.note = p.note
+  if (p.tags.length) t.tags = p.tags
+  return t
 }
 
 /** "200 súper y 50 gasolina ayer" → two drafts sharing the date. */

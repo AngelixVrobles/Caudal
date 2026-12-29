@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { useSettings } from '../data/store'
 import { parseAmount, currencyDecimals } from '../lib/money'
 
@@ -20,11 +21,46 @@ export function Field({ label, hint, error, children, htmlFor }: { label: string
   )
 }
 
-function centsToText(cents: number | null | undefined, currency: string, locale: string): string {
+function centsToText(cents: number | null | undefined, currency: string, locale: string, useGrouping = false): string {
   if (cents === null || cents === undefined || Number.isNaN(cents)) return ''
   const dec = currencyDecimals(currency)
   const v = cents / 100
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: dec, useGrouping: false }).format(v)
+  // "120.50", never "120.5": cents are written whole or not at all.
+  return new Intl.NumberFormat(locale, { minimumFractionDigits: cents % 100 ? dec : 0, maximumFractionDigits: dec, useGrouping }).format(v)
+}
+
+/** The text of an amount box: as typed while you write, with its thousands apart («27,600») once you leave it. */
+export function useAmountText(value: number | null, cur: string, onChange: (cents: number | null) => void) {
+  const { locale } = useSettings()
+  const [text, setText] = useState(() => centsToText(value, cur, locale))
+  const [last, setLast] = useState(value)
+  const [editing, setEditing] = useState(false)
+  if (value !== last) {
+    setLast(value)
+    if (value !== parseAmount(text)) setText(centsToText(value, cur, locale))
+  }
+  return {
+    value: editing || value === null ? text : centsToText(value, cur, locale, true),
+    onFocus: (e: FocusEvent<HTMLInputElement>) => {
+      const el = e.currentTarget
+      // Tab selects the whole amount, so that typing replaces it. Taking the commas out drops that selection: put it
+      // back. It waits for the event to end because only then is the selection in place.
+      queueMicrotask(() => {
+        if (document.activeElement !== el) return
+        const whole = el.value !== '' && el.selectionStart === 0 && el.selectionEnd === el.value.length
+        flushSync(() => setEditing(true))
+        if (whole) el.select()
+      })
+    },
+    onBlur: () => setEditing(false),
+    onChange: (e: ChangeEvent<HTMLInputElement>) => {
+      const t = e.target.value.replace(/[^\d.,\s-]/g, '')
+      setText(t)
+      const c = parseAmount(t)
+      setLast(c)
+      onChange(c)
+    },
+  }
 }
 
 /** Amount entry: free typing, parsed on every change, currency shown as a prefix. */
@@ -51,12 +87,7 @@ export function AmountInput({
 }) {
   const s = useSettings()
   const cur = currency ?? s.baseCurrency
-  const [text, setText] = useState(() => centsToText(value, cur, s.locale))
-  const [last, setLast] = useState(value)
-  if (value !== last) {
-    setLast(value)
-    if (value !== parseAmount(text)) setText(centsToText(value, cur, s.locale))
-  }
+  const box = useAmountText(value, cur, onChange)
   return (
     <div className={`input flex items-center gap-2 ${large ? 'min-h-[64px]' : ''}`}>
       <span className={`shrink-0 text-mute font-semibold ${large ? 'text-xl' : 'text-sm'}`}>{cur}</span>
@@ -70,16 +101,23 @@ export function AmountInput({
         aria-invalid={ariaInvalid || undefined}
         className={`num w-full bg-transparent outline-none ${large ? 'display text-[34px]' : 'text-base'}`}
         placeholder={placeholder}
-        value={text}
-        onChange={(e) => {
-          const t = e.target.value.replace(/[^\d.,\s-]/g, '')
-          setText(t)
-          const c = parseAmount(t)
-          setLast(c)
-          onChange(c)
-        }}
+        {...box}
       />
     </div>
+  )
+}
+
+/** What one unit of another currency is worth. Without it that account would be added up as if it were base money. */
+export function RateField({ id, code, value, onChange, error }: { id: string; code: string; value: string; onChange: (v: string) => void; error?: string }) {
+  const s = useSettings()
+  return (
+    <Field label={`¿A cómo está el ${code}?`} htmlFor={id} error={error} hint="Para sumarlo con lo demás. La puedes cambiar en Ajustes.">
+      <div className="input flex items-center gap-2">
+        <span className="shrink-0 text-sm font-semibold text-mute">1 {code} =</span>
+        <input id={id} inputMode="decimal" autoComplete="off" className="num w-full bg-transparent outline-none" value={value} placeholder="0.00" aria-invalid={!!error || undefined} onChange={(e) => onChange(e.target.value.replace(/[^\d.,\s]/g, ''))} />
+        <span className="shrink-0 text-sm font-semibold text-mute">{s.baseCurrency}</span>
+      </div>
+    </Field>
   )
 }
 

@@ -1,7 +1,8 @@
 import { X } from 'lucide-react'
+import type { AppData } from '../data/types'
 import type { Insight } from '../engine/insights'
 import { store, useData } from '../data/store'
-import { go, showTxs, type Route } from '../app/state'
+import { go, goTo, openSheet, showTxs, type Route } from '../app/state'
 import { Money } from '../ui/Money'
 import { Icon } from '../ui/Icon'
 import { ROUTES } from '../app/state'
@@ -14,24 +15,31 @@ const TONE: Record<Insight['tone'], { bg: string; fg: string; label: string }> =
 }
 
 /** "{a} de {b}" with each placeholder as a formatted, privacy-aware amount. */
-export function MoneyText({ text, money }: { text: string; money?: Record<string, number> }) {
+export function MoneyText({ text, money, currency }: { text: string; money?: Record<string, number>; currency?: Insight['currency'] }) {
   if (!money) return <>{text}</>
   const parts = text.split(/(\{[a-z]\})/)
   return (
     <>
       {parts.map((p, i) => {
         const m = /^\{([a-z])\}$/.exec(p)
-        if (m && money[m[1]] !== undefined) return <Money key={i} cents={money[m[1]]} className="font-semibold text-ink" />
+        if (m && money[m[1]] !== undefined) return <Money key={i} cents={money[m[1]]} currency={typeof currency === 'string' ? currency : currency?.[m[1]]} className="font-semibold text-ink" />
         return <span key={i}>{p}</span>
       })}
     </>
   )
 }
 
-function act(i: Insight) {
+function act(i: Insight, data: AppData) {
   const [kind, a] = i.id.split(':')
+  if (kind === 'cards-start') return openSheet({ kind: 'account', draft: { type: 'credit' } })
   if (kind === 'uncat') return showTxs({ uncategorized: true })
   if (kind === 'spike' && a) return showTxs({ categoryId: a })
+  const card = kind.startsWith('card-') ? data.accounts.find((x) => x.id === a) : undefined
+  if (card) {
+    if (kind === 'card-setup') return openSheet({ kind: 'account', account: card })
+    if (kind === 'card-late' || kind === 'card-today' || kind === 'card-soon') return openSheet({ kind: 'cardPay', account: card })
+    return goTo('tarjetas', `tarjeta-${card.cardOf ?? card.id}`)
+  }
   const to = i.action?.to as Route | undefined
   if (to && (ROUTES as readonly string[]).includes(to)) go(to)
 }
@@ -63,10 +71,10 @@ export function InsightList({ items, max = 3 }: { items: Insight[]; max?: number
                 {i.title}
               </p>
               <p className="mt-0.5 text-sm text-mute">
-                <MoneyText text={i.body} money={i.money} />
+                <MoneyText text={i.body} money={i.money} currency={i.currency} />
               </p>
               {i.action ? (
-                <button type="button" className="link mt-1.5 inline-flex min-h-[32px] items-center text-sm" onClick={() => act(i)}>
+                <button type="button" className="link mt-1.5 inline-flex min-h-[32px] items-center text-sm" onClick={() => act(i, data)}>
                   {i.action.label}
                 </button>
               ) : null}

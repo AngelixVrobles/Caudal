@@ -100,7 +100,7 @@ export function DesktopBridge() {
     })
   }, [])
   const today = fmtMoney(Math.max(0, sts.today), s.baseCurrency, s.locale)
-  const dueCount = due.length + soon.filter((u) => u.days <= 1 && u.r.type === 'expense').length
+  const dueCount = due.length + soon.filter((u) => u.days <= 1 && !u.income).length
   useEffect(() => {
     void deskReady.then(async (d) => {
       if (!d?.app) return
@@ -122,13 +122,13 @@ export function DesktopBridge() {
       } catch {
         return
       }
-      const tomorrow = soon.filter((u) => u.days === 1 && u.r.type === 'expense')
+      const tomorrow = soon.filter((u) => u.days === 1 && !u.income)
       if (!tomorrow.length) return
       const body =
         tomorrow.length === 1
-          ? `Mañana se cobra ${tomorrow[0].r.name}: ${fmtMoney(tomorrow[0].r.amount, s.baseCurrency, s.locale)}.`
+          ? `Mañana ${tomorrow[0].card ? 'vence' : 'se cobra'} ${tomorrow[0].name}: ${fmtMoney(tomorrow[0].amount, tomorrow[0].currency, s.locale)}.`
           : `Mañana tienes ${tomorrow.length} pagos por ${fmtMoney(
-              tomorrow.reduce((a, u) => a + u.r.amount, 0),
+              tomorrow.reduce((a, u) => a + u.base, 0),
               s.baseCurrency,
               s.locale,
             )}.`

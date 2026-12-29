@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowLeft, Bell, Camera, Lock, Wallet } from 'lucide-react'
+import { ArrowLeft, Camera, CreditCard, Lock, Wallet } from 'lucide-react'
 import type { Account, AccountType, BudgetMethod, Freq, Recurring } from '../data/types'
 import { store } from '../data/store'
 import { useToday } from '../app/state'
@@ -32,7 +32,7 @@ function nextPayday(today: ISODate): ISODate {
 const FEATURES = [
   { icon: Wallet, title: 'Cuánto puedes gastar hoy', body: 'Un número claro que ya descuenta tus pagos fijos y tu ahorro.' },
   { icon: Camera, title: 'Captura en segundos', body: 'Escribe «350 colmado», dicta o tómale foto a la factura.' },
-  { icon: Bell, title: 'Sin sorpresas', body: 'Suscripciones, alzas de precio y pagos que vienen, con aviso.' },
+  { icon: CreditCard, title: 'Tarjetas sin intereses', body: 'Cuánto pagar de cada tarjeta, hasta qué día, y los pagos que vienen.' },
   { icon: Lock, title: 'Tus datos son tuyos', body: WEB ? 'Se quedan en tu dispositivo, con modo privado y bloqueo con PIN.' : 'Privados para ti, con modo privado y bloqueo con PIN.' },
 ]
 
@@ -48,6 +48,7 @@ export function Onboarding() {
   const [accType, setAccType] = useState<AccountType>('checking')
   const [accName, setAccName] = useState('Débito')
   const [balance, setBalance] = useState<number | null>(null)
+  const [days, setDays] = useState({ cutDay: '', dueDay: '' })
   const [pay, setPay] = useState<number | null>(null)
   const [freq, setFreq] = useState<Freq>('semimonthly')
   const [payDate, setPayDate] = useState<ISODate>(() => nextPayday(today))
@@ -112,6 +113,7 @@ export function Onboarding() {
       order: 0,
       createdAt: now,
     }
+    if (debt) for (const k of ['cutDay', 'dueDay'] as const) if (Number(days[k]) >= 1 && Number(days[k]) <= 31) acc[k] = Number(days[k])
     const lists: { kind: 'categories' | 'accounts' | 'recurring'; item: unknown }[] = [...defaultCategories().map((item) => ({ kind: 'categories' as const, item })), { kind: 'accounts', item: acc }]
     if (pay) {
       const r: Recurring = {
@@ -312,6 +314,23 @@ export function Onboarding() {
                 <Field label={accType === 'credit' ? '¿Cuánto debes hoy?' : '¿Cuánto tienes hoy?'} htmlFor={`${fid}-bal`} hint="Mira tu app del banco. Si no lo sabes, déjalo en cero y lo ajustas luego.">
                   <AmountInput id={`${fid}-bal`} value={balance} onChange={setBalance} currency={currency} large />
                 </Field>
+                {accType === 'credit' ? (
+                  <div>
+                    <div className="grid grid-cols-2 gap-4">
+                      {(
+                        [
+                          ['cutDay', 'Día de corte', 'Ej. 27'],
+                          ['dueDay', 'Último día para pagar', 'Ej. 18'],
+                        ] as const
+                      ).map(([k, label, ph]) => (
+                        <Field key={k} label={label} htmlFor={`${fid}-${k}`}>
+                          <input id={`${fid}-${k}`} className="input num" inputMode="numeric" autoComplete="off" value={days[k]} placeholder={ph} onChange={(e) => setDays({ ...days, [k]: e.target.value.replace(/\D/g, '').slice(0, 2) })} />
+                        </Field>
+                      ))}
+                    </div>
+                    <p className="hint">Salen en tu estado de cuenta. Si no los tienes a mano, los pones después en Tarjetas.</p>
+                  </div>
+                ) : null}
               </div>
             </>
           ) : (

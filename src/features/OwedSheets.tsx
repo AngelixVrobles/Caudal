@@ -8,10 +8,12 @@ import { AmountInput, Field, Segmented, Toggle } from '../ui/Field'
 import { AccountSelect, CategorySelect } from '../ui/pickers'
 import { Meter } from '../ui/bits'
 import { Money, useMoney } from '../ui/Money'
+import { focusError } from '../ui/focus'
 import { toast } from '../ui/toast'
 import { addDays, addMonths, fmtDay, type ISODate } from '../lib/dates'
 import { norm, uid } from '../lib/text'
 import { defaultAccount, guessCategory } from '../engine/parse'
+import type { Ends } from './forms'
 import { debtors, knownPeople, leftOf, paidOf } from '../engine/owed'
 
 type Kind = Receivable['kind']
@@ -51,12 +53,9 @@ function moneyAccounts(data: AppData, base: string) {
   return same.length ? same : live
 }
 
-/** After a save that did not go through: the first field to fix takes the focus. */
-const focusError = () => requestAnimationFrame(() => document.querySelector<HTMLElement>('dialog[open] [aria-invalid="true"]')?.focus())
-
 // --- the debt ------------------------------------------------------------------------------------
 
-export function OwedSheet({ owed, draft, onClose }: { owed?: Receivable; draft?: Partial<Receivable>; onClose: () => void }) {
+export function OwedSheet({ owed, draft, onClose, onDone }: { owed?: Receivable; draft?: Partial<Receivable> } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -135,7 +134,7 @@ export function OwedSheet({ owed, draft, onClose }: { owed?: Receivable; draft?:
     }
     store.bulk({ txs, removeTxs, lists: [{ kind: 'receivables', item: r }] })
     toast(owed ? 'Cambios guardados' : `Anotado: ${name} te debe ${money(amount)}`)
-    onClose()
+    onDone()
   }
 
   const settle = () => {
@@ -151,14 +150,14 @@ export function OwedSheet({ owed, draft, onClose }: { owed?: Receivable; draft?:
     }
     store.upsert('receivables', next)
     toast(open ? `Listo: ${owed.person} ya no te debe esto` : 'Deuda abierta de nuevo', { action: { label: 'Deshacer', run: () => store.upsert('receivables', owed) } })
-    onClose()
+    onDone()
   }
   const del = () => {
     if (!owed) return
     const txs = linkedTxs(data, owed)
     store.bulk({ removes: [{ kind: 'receivables', id: owed.id }], removeTxs: txs })
     toast(txs.length ? 'Deuda eliminada, con sus movimientos' : 'Deuda eliminada', { action: { label: 'Deshacer', run: () => store.bulk({ lists: [{ kind: 'receivables', item: owed }], txs }) } })
-    onClose()
+    onDone()
   }
 
   const quickDue = [
@@ -171,6 +170,7 @@ export function OwedSheet({ owed, draft, onClose }: { owed?: Receivable; draft?:
     <Sheet
       open
       onClose={onClose}
+      guard
       title={owed ? 'Editar lo que te deben' : '¿Quién te debe?'}
       footer={
         <div className="flex items-center gap-2">
@@ -265,7 +265,7 @@ export function OwedSheet({ owed, draft, onClose }: { owed?: Receivable; draft?:
 
 // --- a payment ------------------------------------------------------------------------------------
 
-export function OwedPaySheet({ owed, onClose }: { owed: Receivable; onClose: () => void }) {
+export function OwedPaySheet({ owed, onClose, onDone }: { owed: Receivable } & Ends) {
   const data = useData()
   const { ctx, today } = useDerived()
   const money = useMoney()
@@ -296,13 +296,14 @@ export function OwedPaySheet({ owed, onClose }: { owed: Receivable; onClose: () 
     // Undone after it reached another device, the payment must not come back from there.
     const undone: Receivable = { ...owed, dropped: [...(owed.dropped ?? []), pay.id] }
     toast(rest <= 0 ? `¡Listo! ${owed.person} ya te pagó todo` : `Pago anotado. Te falta cobrar ${money(rest)}`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [t], lists: [{ kind: 'receivables', item: undone }] }) } })
-    onClose()
+    onDone()
   }
 
   return (
     <Sheet
       open
       onClose={onClose}
+      guard
       title="Anotar pago"
       subtitle={`${owed.person}${owed.concept ? ` · ${owed.concept}` : ''}`}
       footer={

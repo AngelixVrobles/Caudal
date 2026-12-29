@@ -63,7 +63,7 @@ export function TxRow({ t, ctx, onOpen, showDate = false }: { t: Tx; ctx: Ctx; o
             sign={t.type === 'income'}
             className={`font-semibold ${t.type === 'income' ? 'text-pos' : t.type === 'transfer' ? 'text-mute' : ''}`}
           />
-          {t.tags?.length ? <span className="block text-[12px] text-faint">#{t.tags[0]}</span> : null}
+          {t.months && t.months > 1 ? <span className="block text-[12px] text-faint">{t.months} cuotas</span> : t.tags?.length ? <span className="block text-[12px] text-faint">#{t.tags[0]}</span> : null}
         </span>
       </button>
     </li>

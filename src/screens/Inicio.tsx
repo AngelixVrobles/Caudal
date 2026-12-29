@@ -1,18 +1,22 @@
 import { useState } from 'react'
 import { ArrowLeftRight, Calculator, Camera, ChevronDown, CircleAlert, CircleCheck, Mic, Plus, TriangleAlert } from 'lucide-react'
 import type { Recurring } from '../data/types'
+import type { Coming } from '../engine/agenda'
 import { store, useData, useSettings } from '../data/store'
-import { go, openSheet, showTxs, useDerived } from '../app/state'
+import { go, goTo, openSheet, showTxs, useDerived } from '../app/state'
 import { BigMoney, Money, useMoney } from '../ui/Money'
 import { Empty, LinkButton, Meter, SectionHead, Tile } from '../ui/bits'
+import { PlasticChip } from '../ui/Plastic'
 import { TxRow } from '../ui/TxRow'
 import { toast } from '../ui/toast'
 import { LineArea, Ring, Sparkline } from '../charts/charts'
+import { CardBadge } from '../features/CardBits'
 import { InsightList } from '../features/InsightList'
 import { useAI } from '../features/ai'
 import { useDictationAvailable } from '../features/voice'
 import { fmtDay, fmtPeriod, fmtRelDay } from '../lib/dates'
-import { bizOf, elapsedShare, netWorthSeries, summarize } from '../engine/finance'
+import { cardGroups } from '../engine/cards'
+import { between, bizOf, elapsedShare, netWorthSeries, recurringCurrency, summarize } from '../engine/finance'
 import { confirmOccurrence, nextAfter } from '../engine/recurring'
 import { defaultAccount } from '../engine/parse'
 
@@ -193,13 +197,16 @@ function DueRow({ r }: { r: Recurring }) {
   const data = useData()
   const { ctx, today } = useDerived()
   const cat = ctx.cat.get(r.categoryId ?? '')
+  const currency = recurringCurrency(ctx, r)
   const confirm = () => {
-    const acc = r.accountId && ctx.acc.get(r.accountId) ? r.accountId : defaultAccount(data, today)
+    const acc = ctx.acc.get(r.accountId ?? '') ?? ctx.acc.get(defaultAccount(data, today) ?? '')
     if (!acc) {
       openSheet({ kind: 'account' })
       return
     }
-    const { tx, next } = confirmOccurrence(r, r.nextDate, r.amount, acc)
+    const { tx, next } = confirmOccurrence(r, r.nextDate, r.amount, acc.id)
+    // Without an account of its own, its amount is in the main currency.
+    tx.amount = between(ctx, r.amount, currency, acc.currency)
     store.bulk({ txs: [tx], lists: [{ kind: 'recurring', item: next }] })
     toast(`${r.name} registrado`, { action: { label: 'Deshacer', run: () => store.bulk({ removeTxs: [tx], lists: [{ kind: 'recurring', item: r }] }) } })
   }
@@ -215,7 +222,7 @@ function DueRow({ r }: { r: Recurring }) {
         <div className="line-clamp-2 wrap-break-word font-medium">{r.name}</div>
         <div className="text-[13px] text-mute">
           {r.nextDate < today ? 'Venció ' : ''}
-          {fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · <Money cents={r.type === 'income' ? r.amount : -r.amount} sign={r.type === 'income'} className={r.type === 'income' ? 'text-pos' : ''} />
+          {fmtRelDay(r.nextDate, ctx.s.locale, today).toLowerCase()} · <Money cents={r.type === 'income' ? r.amount : -r.amount} currency={currency} sign={r.type === 'income'} className={r.type === 'income' ? 'text-pos' : ''} />
         </div>
       </div>
       <div className="flex gap-1.5">
@@ -400,34 +407,86 @@ function WorthCard() {
   )
 }
 
+/** The cards and what each one asks for. The detail is in Tarjetas. */
+function CardsCard() {
+  const { cards, ctx, today } = useDerived()
+  const groups = cardGroups(ctx, cards)
+  if (!groups.length) return null
+  return (
+    <section className="card" aria-labelledby="cards-t">
+      <SectionHead id="cards-t" title="Tarjetas" action={<LinkButton onClick={() => go('tarjetas')}>Ver todo</LinkButton>} />
+      <ul className="divide-y divide-divider">
+        {groups.slice(0, 4).map((g) => {
+          const c = g.first
+          return (
+            <li key={g.id}>
+              <button type="button" className="row-btn" onClick={() => goTo('tarjetas', `tarjeta-${g.id}`)}>
+                <PlasticChip color={g.main.account.color} />
+                <span className="min-w-0 flex-1">
+                  <span className="line-clamp-2 wrap-break-word font-medium">{g.main.account.name}</span>
+                  <span className="mt-1 block">
+                    <CardBadge c={c} />
+                  </span>
+                </span>
+                <span className="text-right">
+                  {(c.left > 0 ? g.sides.filter((s) => s.left > 0) : g.sides.slice(0, 1)).map((s) => (
+                    <Money key={s.account.id} cents={c.left > 0 ? s.left : s.debt} currency={s.currency} className="block font-semibold" />
+                  ))}
+                  <span className="block text-[13px] text-mute">{c.left > 0 && c.due ? (c.due >= today ? `hasta el ${fmtDay(c.due, ctx.s.locale)}` : 'por pagar') : 'debes hoy'}</span>
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+function ComingIcon({ u }: { u: Coming }) {
+  const { ctx } = useDerived()
+  if (u.card)
+    return (
+      <span className="grid w-9 shrink-0 place-items-center">
+        <PlasticChip color={u.card.color} size={36} />
+      </span>
+    )
+  const cat = ctx.cat.get(u.r?.categoryId ?? '')
+  return <Tile icon={u.income ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={u.income ? 'teal' : (cat?.color ?? 'gray')} size={36} />
+}
+
 function UpcomingCard() {
   const { soon, ctx, today } = useDerived()
-  const items = soon.filter((u) => u.r.active).slice(0, 6)
-  const total = soon.filter((u) => u.r.active && u.r.type === 'expense').reduce((s, u) => s + u.r.amount, 0)
+  const items = soon.slice(0, 6)
+  const total = soon.reduce((s, u) => (u.income ? s : s + u.base), 0)
+  const open = (u: Coming) => {
+    if (u.card) openSheet({ kind: 'cardPay', account: u.card })
+    else if (u.r) openSheet({ kind: 'recurring', rec: u.r })
+  }
   return (
     <section className="card" aria-labelledby="up-t">
       <SectionHead id="up-t" title="Próximos 14 días" action={<LinkButton onClick={() => go('recurrentes')}>Recurrentes</LinkButton>} />
       {items.length ? (
         <>
           <p className="-mt-1.5 mb-2 text-sm text-mute">
-            <Money cents={total} className="font-semibold text-ink" /> en pagos programados
+            <Money cents={total} className="font-semibold text-ink" /> en pagos que vienen
           </p>
           <ul className="divide-y divide-divider">
-            {items.map((u) => {
-              const cat = ctx.cat.get(u.r.categoryId ?? '')
-              return (
-                <li key={`${u.r.id}-${u.date}`}>
-                  <button type="button" className="row-btn" onClick={() => openSheet({ kind: 'recurring', rec: u.r })}>
-                    <Tile icon={u.r.type === 'income' ? 'Banknote' : (cat?.icon ?? 'Repeat')} color={u.r.type === 'income' ? 'teal' : (cat?.color ?? 'gray')} size={36} />
-                    <span className="min-w-0 flex-1">
-                      <span className="line-clamp-2 wrap-break-word font-medium">{u.r.name}</span>
-                      <span className="block text-[13px] text-mute">{fmtRelDay(u.date, ctx.s.locale, today)}</span>
+            {items.map((u) => (
+              <li key={u.id}>
+                <button type="button" className="row-btn" onClick={() => open(u)}>
+                  <ComingIcon u={u} />
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-2 wrap-break-word font-medium">{u.name}</span>
+                    <span className="block text-[13px] text-mute">
+                      {fmtRelDay(u.date, ctx.s.locale, today)}
+                      {u.card ? ' · pago de tarjeta' : ''}
                     </span>
-                    <Money cents={u.r.type === 'income' ? u.r.amount : -u.r.amount} sign={u.r.type === 'income'} className={`font-semibold ${u.r.type === 'income' ? 'text-pos' : ''}`} />
-                  </button>
-                </li>
-              )
-            })}
+                  </span>
+                  <Money cents={u.income ? u.amount : -u.amount} currency={u.currency} sign={u.income} className={`font-semibold ${u.income ? 'text-pos' : ''}`} />
+                </button>
+              </li>
+            ))}
           </ul>
         </>
       ) : (
@@ -503,6 +562,7 @@ export function Inicio() {
               <InsightList items={insights} max={3} />
             </section>
           ) : null}
+          <CardsCard />
           <ForecastCard />
           <BudgetCard />
         </div>

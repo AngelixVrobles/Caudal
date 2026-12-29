@@ -1,8 +1,9 @@
 import type { Ctx, Summary, BudgetLine, Forecast, Worth, SafeToSpend } from './finance'
-import { averages, bizOf, goalMonthly, goalSaved } from './finance'
-import { detectRecurring, priceChanges, upcoming, type Detected } from './recurring'
+import { averages, bizOf, goalMonthly, goalSaved, recurringBase, toBase } from './finance'
+import { cardGroups, interestAhead, type CardState } from './cards'
+import { detectRecurring, perYear, priceChanges, upcoming, type Detected } from './recurring'
 import { debtors, dueOf, leftOf } from './owed'
-import { addDays, diffDays, type ISODate } from '../lib/dates'
+import { addDays, diffDays, fmtDay, fmtOn, type ISODate } from '../lib/dates'
 import { merchantKey } from '../lib/text'
 
 export type Tone = 'good' | 'warn' | 'bad' | 'info'
@@ -13,8 +14,10 @@ export interface Insight {
   icon: string
   title: string
   body: string
-  /** Values the UI formats as money, by placeholder: {a}, {b}. */
+  /** Values the UI formats as money in the body, by placeholder: {a}, {b}. */
   money?: Record<string, number>
+  /** Their currency, when it is not the base one: the same for all, or one for each placeholder. */
+  currency?: string | Record<string, string>
   action?: { label: string; to: string }
   weight: number
 }
@@ -26,11 +29,13 @@ export function buildInsights(
   fc: Forecast,
   sts: SafeToSpend,
   detected: Detected[],
+  cards: CardState[] = [],
 ): Insight[] {
-  const out: Insight[] = []
+  const out: Insight[] = cardInsights(ctx, cards)
   const { today } = ctx
   const pkey = ctx.period.key
   const cat = (id: string) => ctx.cat.get(id)?.name ?? 'Sin categoría'
+  const currencyOf = (accountId: string | undefined) => (accountId ? ctx.acc.get(accountId)?.currency : undefined)
 
   if (fc.firstBelow && ctx.data.accounts.length) {
     out.push({
@@ -38,7 +43,7 @@ export function buildInsights(
       tone: 'bad',
       icon: 'TriangleAlert',
       title: 'Tu saldo podría quedar en negativo',
-      body: `Con tus pagos programados y tu ritmo de gasto, tus cuentas del día a día bajarían de cero hacia el ${fc.firstBelow.slice(8)}/${fc.firstBelow.slice(5, 7)}.`,
+      body: `Con tus pagos programados y tu ritmo de gasto, tus cuentas del día a día bajarían de cero hacia el ${fmtDay(fc.firstBelow, ctx.s.locale)}.`,
       action: { label: 'Ver proyección', to: 'reportes' },
       weight: 100,
     })
@@ -94,16 +99,18 @@ export function buildInsights(
     }
   }
 
-  const soon = upcoming(ctx.data, today, 7).filter((u) => u.r.type === 'expense')
+  // Each payment is announced as many days before as they asked for.
+  const soon = upcoming(ctx.data, today, 7).filter((u) => u.r.type === 'expense' && u.days <= u.r.remindDays)
   if (soon.length) {
-    const total = soon.reduce((s, u) => s + u.r.amount, 0)
+    const one = soon.length === 1 ? soon[0] : undefined
     out.push({
       id: `bills:${today}`,
       tone: 'info',
       icon: 'CalendarClock',
-      title: soon.length === 1 ? `Se viene ${soon[0].r.name}` : `${soon.length} pagos en los próximos 7 días`,
-      body: 'Suman {a}. Ya están descontados de tu disponible.',
-      money: { a: total },
+      title: one ? `${one.r.name} se cobra ${fmtOn(one.date, ctx.s.locale, today)}` : `${soon.length} pagos se cobran en los próximos días`,
+      body: one ? 'Son {a}. Ya cuentan en tu disponible.' : 'Suman {a}. Ya cuentan en tu disponible.',
+      money: { a: one ? one.r.amount : soon.reduce((s, u) => s + recurringBase(ctx, u.r), 0) },
+      currency: one && currencyOf(one.r.accountId),
       action: { label: 'Ver recurrentes', to: 'recurrentes' },
       weight: 40,
     })
@@ -116,7 +123,8 @@ export function buildInsights(
       icon: 'BadgePercent',
       title: `${pc.r.name} subió de precio`,
       body: `Pasó de {a} a {b} (+${Math.round(pc.pct * 100)}%). Son {c} más al año.`,
-      money: { a: pc.from, b: pc.to, c: Math.round((pc.to - pc.from) * 12) },
+      money: { a: pc.from, b: pc.to, c: perYear(pc.r, pc.to - pc.from) },
+      currency: currencyOf(pc.r.accountId),
       action: { label: 'Revisar suscripción', to: 'recurrentes' },
       weight: 55,
     })
@@ -133,6 +141,7 @@ export function buildInsights(
           title: `La prueba de ${r.name} termina ${d === 0 ? 'hoy' : d === 1 ? 'mañana' : `en ${d} días`}`,
           body: 'Si no la vas a usar, cancélala antes de que te cobren {a}.',
           money: { a: r.amount },
+          currency: currencyOf(r.accountId),
           action: { label: 'Ver recurrentes', to: 'recurrentes' },
           weight: 80,
         })
@@ -149,6 +158,7 @@ export function buildInsights(
       title: detected.length === 1 ? `Parece que ${d.name} se repite` : `Encontramos ${detected.length} cargos que se repiten`,
       body: detected.length === 1 ? 'Lo vimos {n} veces por {a}. Agrégalo a recurrentes para verlo venir.'.replace('{n}', String(d.count)) : 'Agrégalos a recurrentes para descontarlos de tu disponible y ver cuándo llegan.',
       money: { a: d.amount },
+      currency: currencyOf(d.accountId),
       action: { label: 'Revisar', to: 'recurrentes' },
       weight: 50,
     })
@@ -170,6 +180,7 @@ export function buildInsights(
         title: `¿Cargo duplicado en ${t.payee}?`,
         body: 'Hay dos cargos de {a} casi el mismo día. Revisa si es un error.',
         money: { a: t.amount },
+        currency: currencyOf(t.accountId),
         action: { label: 'Ver movimientos', to: 'movimientos' },
         weight: 65,
       })
@@ -203,8 +214,8 @@ export function buildInsights(
         id: `goal:${g.id}:${pkey}`,
         tone: 'info',
         icon: 'Target',
-        title: `Tu meta ${g.name} necesita {a} este mes`,
-        body: 'Llevas {b} aportado en este periodo.',
+        title: `Tu meta ${g.name} va atrasada este mes`,
+        body: 'Necesita {a} en este periodo y llevas {b}.',
         money: { a: need, b: thisPeriod },
         action: { label: 'Aportar', to: 'metas' },
         weight: 45,
@@ -262,6 +273,112 @@ export function buildInsights(
   return out.filter((i) => !dismissed[i.id]).sort((a, b) => b.weight - a.weight)
 }
 
+/** What the cards ask for: a payment near or missed, interest running, a statement about to close, little credit left. */
+function cardInsights(ctx: Ctx, cards: CardState[]): Insight[] {
+  const out: Insight[] = []
+  const { today } = ctx
+  const on = (d: ISODate) => fmtOn(d, ctx.s.locale, today)
+  const add = (kind: string, c: CardState, key: string, i: Pick<Insight, 'tone' | 'title' | 'body' | 'money' | 'currency' | 'weight'> & { label: string; icon?: string }) =>
+    out.push({ id: `card-${kind}:${c.account.id}:${key}`, icon: i.icon ?? 'CreditCard', tone: i.tone, title: i.title, body: i.body, money: i.money, currency: i.currency ?? c.currency, weight: i.weight, action: { label: i.label, to: 'tarjetas' } })
+  // One notice for each card to pay, with its pesos and its dollars together.
+  for (const g of cardGroups(ctx, cards)) {
+    const c = g.first
+    const { name } = g.main.account
+    if (!c.due || (c.status !== 'late' && c.status !== 'today' && c.status !== 'soon')) continue
+    const sides = g.sides.filter((s) => s.status === c.status).slice(0, 2)
+    const money: Record<string, number> = {}
+    const currency: Record<string, string> = {}
+    const say = (of: (s: CardState) => number) =>
+      sides
+        .filter((s) => of(s) > 0)
+        .map((s) => {
+          const k = String.fromCharCode(97 + Object.keys(money).length)
+          money[k] = of(s)
+          currency[k] = s.currency
+          return `{${k}}`
+        })
+        .join(' y ')
+    const min = sides.some((s) => s.minLeft > 0)
+    if (c.status === 'late')
+      add('late', c, c.due, {
+        tone: 'bad',
+        title: `${name} venció ${on(c.due)}`,
+        body: `No hay un pago anotado que cubra el mínimo; faltan ${say((s) => s.minLeft)}. Si ya la pagaste, anótalo. Si no, cada día suma mora.`,
+        money,
+        currency,
+        weight: 96,
+        label: 'Anotar pago',
+      })
+    else
+      add(c.status, c, c.due, {
+        tone: c.status === 'today' ? 'bad' : 'warn',
+        title: c.status === 'today' ? `Hoy vence ${name}` : `${name} vence ${on(c.due)}`,
+        body: min ? `Paga ${say((s) => s.left)} para no generar intereses. El mínimo es ${say((s) => s.minLeft)}.` : `El mínimo ya está cubierto. Paga ${say((s) => s.left)} más para no generar intereses.`,
+        money,
+        currency,
+        weight: c.status === 'today' ? 94 : 85,
+        label: 'Anotar pago',
+      })
+  }
+  for (const c of cards) {
+    const { name } = c.account
+    if (c.status === 'financed' && c.cut) {
+      const cost = interestAhead(c)
+      add('interest', c, c.cut, {
+        tone: 'warn',
+        icon: 'Percent',
+        title: `${name} está generando intereses`,
+        body: cost > 0 ? 'Quedaron {a} del último corte. Con tu tasa, el próximo traería cerca de {b} de intereses.' : 'Quedaron {a} del último corte. Mientras antes los pagues, menos intereses.',
+        money: { a: c.left, b: cost },
+        weight: 62,
+        label: 'Ver tarjeta',
+      })
+    } else if (c.status === 'setup' && c.debt > 0 && !c.account.cardOf)
+      add('setup', c, 'x', {
+        tone: 'info',
+        title: `¿Cuándo se paga ${name}?`,
+        body: 'Con el día de corte y el de pago te avisamos a tiempo y te decimos cuánto pagar para no generar intereses.',
+        weight: 48,
+        label: 'Completar tarjeta',
+      })
+    if (c.nextCut && c.nextDue && !c.account.cardOf && diffDays(c.nextCut, today) <= 2)
+      add('cut', c, c.nextCut, {
+        tone: 'info',
+        icon: 'CalendarClock',
+        title: `${name} corta ${on(c.nextCut)}`,
+        body: `Lo que compres antes se paga hasta el ${fmtDay(c.nextDue, ctx.s.locale)}. Si una compra puede esperar a que corte, tienes un mes más.`,
+        weight: 33,
+        label: 'Ver tarjeta',
+      })
+  }
+  if (!ctx.data.accounts.some((a) => a.type === 'credit') && ctx.data.accounts.length)
+    out.push({
+      id: 'cards-start',
+      tone: 'info',
+      icon: 'CreditCard',
+      title: '¿Usas tarjeta de crédito?',
+      body: 'Agrégala en Tarjetas y te decimos cuánto pagar, hasta qué día y cómo no dar intereses.',
+      weight: 44,
+      action: { label: 'Agregar tarjeta', to: 'tarjetas' },
+    })
+  for (const g of cardGroups(ctx, cards)) {
+    if (g.limit === null || g.free === null) continue
+    const usage = g.used / g.limit
+    if (usage < 0.8) continue
+    const over = g.free < 0
+    add('limit', g.main, ctx.period.key, {
+      tone: over ? 'bad' : 'warn',
+      icon: 'Gauge',
+      title: over ? `${g.main.account.name} pasó su límite` : `Te queda poco en ${g.main.account.name}`,
+      body: over ? 'Estás {a} por encima. El banco puede cobrarte sobregiro.' : `Usas el ${Math.round(usage * 100)}% del límite: te quedan {a}.`,
+      money: { a: Math.abs(g.free) },
+      weight: over ? 88 : 58,
+      label: 'Ver tarjeta',
+    })
+  }
+  return out
+}
+
 // --- Financial health -------------------------------------------------------------
 
 export interface HealthPart {
@@ -283,7 +400,7 @@ export interface Health {
 
 const clamp = (x: number) => Math.max(0, Math.min(1, x))
 
-export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): Health {
+export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast, cards: CardState[] = []): Health {
   const avg = averages(ctx, 3)
   const parts: HealthPart[] = []
   // A business's sales are not what the person earns: its costs come off first.
@@ -332,8 +449,8 @@ export function health(ctx: Ctx, w: Worth, lines: BudgetLine[], fc: Forecast): H
     detail: fc.min.value >= 0 ? 'Tus pagos están cubiertos' : 'Tu saldo podría quedar en negativo',
     tip: 'Programa tus pagos fijos para ver si el dinero alcanza.',
   })
-  let minPay = 0
-  for (const a of ctx.data.accounts) if (!a.archived && (a.type === 'credit' || a.type === 'loan') && a.minPayment) minPay += a.minPayment
+  let minPay = cards.reduce((s, c) => s + toBase(ctx, c.min, c.currency), 0)
+  for (const a of ctx.data.accounts) if (!a.archived && a.type === 'loan' && a.minPayment) minPay += toBase(ctx, a.minPayment, a.currency)
   const dti = avg.earned > 0 ? minPay / avg.earned : 0
   parts.push({
     key: 'debt',

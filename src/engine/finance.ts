@@ -1,7 +1,8 @@
-import type { Account, AppData, Budget, Business, Category, Goal, Group, Settings, Tx } from '../data/types'
+import type { Account, AppData, Budget, Business, Category, Goal, Group, Recurring, Settings, Tx } from '../data/types'
 import { convert } from '../lib/money'
 import { addDays, diffDays, periodFor, shiftPeriod, toISO, type ISODate, type Period } from '../lib/dates'
 import { isDebtType } from '../data/defaults'
+import { cardDues, cardStates, type CardDue, type CardState } from './cards'
 import { owedAt, owedLinks, type OwedLink } from './owed'
 import { occurrences } from './recurring'
 
@@ -31,11 +32,24 @@ export function makeCtx(data: AppData, s: Settings, today: ISODate): Ctx {
 }
 
 export const toBase = (ctx: Ctx, cents: number, currency: string) => convert(cents, currency, ctx.s.baseCurrency, ctx.s.rates)
-const accCurrency = (ctx: Ctx, id: string) => ctx.acc.get(id)?.currency ?? ctx.s.baseCurrency
+const accCurrency = (ctx: Ctx, id: string | undefined) => (id && ctx.acc.get(id)?.currency) || ctx.s.baseCurrency
+/** Cents of one currency in another, through the base one. */
+export function between(ctx: Ctx, cents: number, from: string, to: string): number {
+  if (from === to) return cents
+  const base = toBase(ctx, cents, from)
+  const r = ctx.s.rates[to]
+  return to === ctx.s.baseCurrency || !r || !Number.isFinite(r) ? base : Math.round(base / r)
+}
 export const txBase = (ctx: Ctx, t: Tx) => toBase(ctx, t.amount, accCurrency(ctx, t.accountId))
+/** The currency of a scheduled payment: its account's. */
+export const recurringCurrency = (ctx: Ctx, r: Recurring) => accCurrency(ctx, r.accountId)
+/** What a scheduled payment is worth in the base currency. */
+export const recurringBase = (ctx: Ctx, r: Recurring, amount = r.amount) => toBase(ctx, amount, accCurrency(ctx, r.accountId))
+/** What a transfer adds to the account it goes to, in that account's currency. */
+export const received = (ctx: Ctx, t: Tx) => t.toAmount ?? between(ctx, t.amount, accCurrency(ctx, t.accountId), accCurrency(ctx, t.toAccountId))
 
 /** A transaction moves an account's balance only from the account's opening point on. */
-function counts(a: Account | undefined, t: Tx): boolean {
+export function counts(a: Account | undefined, t: Tx): a is Account {
   if (!a) return false
   if (t.date < a.openingDate) return false
   if (t.date === a.openingDate && t.createdAt && a.createdAt && t.createdAt < a.createdAt) return false
@@ -55,22 +69,10 @@ export function balances(ctx: Ctx, upTo: ISODate = '9999-12-31'): Map<string, nu
       else out.set(t.accountId, v + t.amount)
     }
     if (t.type === 'transfer' && t.toAccountId) {
-      const b = ctx.acc.get(t.toAccountId)
-      if (counts(b, t)) {
-        const recv = t.toAmount ?? (b && a && b.currency !== a.currency ? toBase(ctx, t.amount, a.currency) : t.amount)
-        out.set(t.toAccountId, (out.get(t.toAccountId) ?? 0) + recv)
-      }
+      if (counts(ctx.acc.get(t.toAccountId), t)) out.set(t.toAccountId, (out.get(t.toAccountId) ?? 0) + received(ctx, t))
     }
   }
   return out
-}
-
-export interface CardDue {
-  accountId: string
-  name: string
-  date: ISODate
-  /** What is owed today, in base-currency cents. */
-  amount: number
 }
 
 export interface Worth {
@@ -85,19 +87,11 @@ export interface Worth {
   /** What people owe you: your money in other hands, counted in `assets`. */
   owed: number
   credit: { used: number; limit: number }
-  /** Card balances that come due from today on (cards with a payment day). */
+  /** Card payments to come, by date. */
   dues: CardDue[]
 }
 
-/** The next time `day` comes round, today included (short months use their last day). */
-export function nextDueDate(today: ISODate, day: number): ISODate {
-  const [y, m] = today.split('-').map(Number)
-  const at = (yy: number, mm: number) => toISO(new Date(yy, mm, Math.min(day, new Date(yy, mm + 1, 0).getDate()), 12))
-  const d = at(y, m - 1)
-  return d >= today ? d : at(y, m)
-}
-
-export function worth(ctx: Ctx, bal: Map<string, number>, at: ISODate = ctx.today): Worth {
+export function worth(ctx: Ctx, bal: Map<string, number>, at: ISODate = ctx.today, cards: CardState[] = at === ctx.today ? cardStates(ctx, bal) : []): Worth {
   let assets = 0
   let debts = 0
   let liquid = 0
@@ -105,11 +99,9 @@ export function worth(ctx: Ctx, bal: Map<string, number>, at: ISODate = ctx.toda
   let saved = 0
   let used = 0
   let limit = 0
-  const dues: CardDue[] = []
   for (const a of ctx.data.accounts) {
     if (a.archived) continue
     const v = toBase(ctx, bal.get(a.id) ?? 0, a.currency)
-    if (a.type === 'credit' && a.dueDay && v < 0) dues.push({ accountId: a.id, name: a.name, date: nextDueDate(ctx.today, a.dueDay), amount: -v })
     if (v >= 0) assets += v
     else debts += -v
     if (a.liquid && !isDebtType(a.type)) liquid += v
@@ -122,7 +114,7 @@ export function worth(ctx: Ctx, bal: Map<string, number>, at: ISODate = ctx.toda
   }
   const owed = owedAt(ctx.data.receivables, at)
   assets += owed
-  return { assets, debts, net: assets - debts, liquid, reserves, saved, owed, credit: { used, limit }, dues }
+  return { assets, debts, net: assets - debts, liquid, reserves, saved, owed, credit: { used, limit }, dues: cardDues(ctx, cards) }
 }
 
 export function netWorthSeries(ctx: Ctx, months = 12): { date: ISODate; value: number }[] {
@@ -423,6 +415,8 @@ export interface PeriodPlan {
   savingsDone: number
   flexSpent: number
   flexSpentToday: number
+  /** Of today's spending, what left the day-to-day accounts: a purchase on a card takes no money yet. */
+  cashSpentToday: number
   nextIncome: ISODate | null
 }
 
@@ -443,6 +437,7 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
   let billsPaid = 0
   let flexSpent = 0
   let flexSpentToday = 0
+  let cashSpentToday = 0
   for (const t of ctx.data.txs) {
     if (t.date < p.start) break
     if (t.date > p.end) continue
@@ -456,7 +451,10 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
       if (isBill(ctx, t)) billsPaid += own
       else {
         flexSpent += own
-        if (t.date === today) flexSpentToday += own
+        if (t.date === today) {
+          flexSpentToday += own
+          if (ctx.acc.get(t.accountId)?.liquid) cashSpentToday += own
+        }
       }
     }
   }
@@ -465,10 +463,6 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
   let billsBeforeIncome = 0
   let nextIncome: ISODate | null = null
   let hasIncomeRec = false
-  const amountOf = (r: (typeof ctx.data.recurring)[number]) => {
-    const acc = r.accountId ? ctx.acc.get(r.accountId) : undefined
-    return toBase(ctx, r.amount, acc?.currency ?? ctx.s.baseCurrency)
-  }
   // The next pay day may fall after this period ends (monthly pay on the 1st).
   for (const r of ctx.data.recurring) {
     if (!r.active || r.type !== 'income') continue
@@ -478,7 +472,7 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
   const horizon = nextIncome && nextIncome <= p.end ? nextIncome : addDays(p.end, 1)
   for (const r of ctx.data.recurring) {
     if (!r.active) continue
-    const amt = amountOf(r)
+    const amt = recurringBase(ctx, r)
     const occ = occurrences(r, p.start, p.end)
     // overdue, still unconfirmed items count as upcoming
     const overdue = r.nextDate < p.start ? 1 : 0
@@ -488,7 +482,8 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
       upcomingIncome += n * amt
     } else {
       billsUpcoming += n * amt
-      billsBeforeIncome += (occ.filter((d) => d < horizon).length + overdue) * amt
+      // Charged to a card, it takes no cash until the card is paid.
+      if (ctx.acc.get(r.accountId ?? '')?.type !== 'credit') billsBeforeIncome += (occ.filter((d) => d < horizon).length + overdue) * amt
     }
   }
   if (!hasIncomeRec && ctx.s.income) upcomingIncome = Math.max(0, ctx.s.income - received)
@@ -511,6 +506,7 @@ export function periodPlan(ctx: Ctx, p: Period = ctx.period): PeriodPlan {
     savingsDone,
     flexSpent,
     flexSpentToday,
+    cashSpentToday,
     nextIncome,
   }
 }
@@ -582,7 +578,7 @@ export function safeToSpend(ctx: Ctx, w: Worth): SafeToSpend {
   if (hasLiquid) {
     const incomeSoon = !!plan.nextIncome && plan.nextIncome <= p.end
     const days = incomeSoon ? Math.max(1, diffDays(plan.nextIncome as ISODate, ctx.today)) : daysLeft
-    const liquidStart = w.liquid + plan.flexSpentToday
+    const liquidStart = w.liquid + plan.cashSpentToday
     const horizon = incomeSoon ? (plan.nextIncome as ISODate) : addDays(p.end, 1)
     cardsDue = w.dues.filter((d) => d.date < horizon).reduce((sum, d) => sum + d.amount, 0)
     cashLeft = Math.round(liquidStart - plan.billsBeforeIncome - cardsDue - (incomeSoon ? 0 : Math.max(0, plan.savingsPlan - plan.savingsDone)) - ctx.s.buffer)
@@ -663,14 +659,14 @@ export function forecast(ctx: Ctx, w: Worth, days = 30): Forecast {
     if (!r.active) continue
     const acc = r.accountId ? ctx.acc.get(r.accountId) : undefined
     if (acc && !acc.liquid) continue
-    const amt = toBase(ctx, r.amount, acc?.currency ?? ctx.s.baseCurrency) * (r.type === 'income' ? 1 : -1)
+    const amt = recurringBase(ctx, r) * (r.type === 'income' ? 1 : -1)
     for (const d0 of occurrences(r, '0000-01-01', end, 40)) {
       const d = d0 <= ctx.today ? addDays(ctx.today, 1) : d0
       byDay.set(d, (byDay.get(d) ?? 0) + amt)
       events.push({ date: d, name: r.name, amount: amt })
     }
   }
-  // Purchases still to come are in the daily average; what is owed today is paid on the due date.
+  // Purchases still to come are in the daily average; what is owed today is paid when each statement falls due.
   for (const c of w.dues) {
     if (c.date > end) continue
     const d = c.date <= ctx.today ? addDays(ctx.today, 1) : c.date

@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { CircleCheck, CircleAlert, Info, X } from 'lucide-react'
+import { useTopLayer } from '../app/layers'
 
 export interface Toast {
   id: number
@@ -18,7 +20,8 @@ const emit = () => {
 
 export function toast(text: string, o: { tone?: Toast['tone']; action?: Toast['action']; ms?: number } = {}) {
   const t: Toast = { id: ++seq, text, tone: o.tone ?? 'ok', action: o.action, ms: o.ms ?? (o.action ? 6500 : 3200) }
-  toasts = [...toasts.slice(-2), t]
+  // Two at the most: the one before stays only while it still offers something (Deshacer) or says what went wrong.
+  toasts = [...toasts.filter((x) => x.action || x.tone === 'error').slice(-1), t]
   emit()
 }
 function dismiss(id: number) {
@@ -63,11 +66,14 @@ export function Toaster() {
     },
     () => toasts,
   )
-  return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(84px+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 px-4 lg:bottom-6" aria-live="polite">
+  // Nothing outside an open window can be seen or tapped: the notices go inside the top one.
+  const top = useTopLayer()
+  const box = (
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(84px+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 px-4 lg:bottom-6 xl:items-end xl:px-6" aria-live="polite">
       {list.map((t) => (
         <Item key={t.id} t={t} />
       ))}
     </div>
   )
+  return top ? createPortal(box, top.el) : box
 }

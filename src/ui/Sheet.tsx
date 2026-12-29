@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
-import { X } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeft, X } from 'lucide-react'
+import { closeLayer, openLayer, titleLayer, topLayer } from '../app/layers'
 
 interface Props {
   open: boolean
@@ -10,76 +11,115 @@ interface Props {
   footer?: ReactNode
   wide?: boolean
   headerExtra?: ReactNode
+  /** A form: once something is typed, a tap outside, Esc or Back asks before losing it. The X does not. */
+  guard?: boolean
 }
 
-/** A modal sheet: native <dialog> (focus trap, Esc), bottom sheet on phones, panel on desktop. */
 /** Back to the control that opened a sheet, unless something else has taken the focus since (a field, another sheet). */
 function restoreFocus(el: HTMLElement | null) {
   const now = document.activeElement
   if (el?.isConnected && el !== document.body && (!now || now === document.body || !now.isConnected)) el.focus({ preventScroll: true })
 }
 
-export function Sheet({ open, onClose, title, subtitle, children, footer, wide, headerExtra }: Props) {
+/** A modal sheet: native <dialog> (focus trap, Esc), bottom sheet on phones, panel on desktop. */
+export function Sheet({ open, onClose, title, subtitle, children, footer, wide, headerExtra, guard }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
-  const returnTo = useRef<HTMLElement | null>(null)
+  const typed = useRef(false)
   const id = useId()
-  useEffect(() => {
+  // The window this one was opened from: it waits underneath, and closing this one goes back to it.
+  const [from] = useState(() => topLayer()?.title)
+  const [asking, setAsking] = useState(false)
+
+  // A second try closes it: asked once is enough.
+  const leave = () => {
+    if (guard && typed.current && !asking) setAsking(true)
+    else onClose()
+  }
+  const acts = useRef({ leave, onClose, title })
+  useLayoutEffect(() => {
+    acts.current = { leave, onClose, title }
+  })
+
+  useLayoutEffect(() => {
     const d = ref.current
-    if (!d) return
-    if (open && !d.open) {
-      returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!d || !open) return
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (!d.open) {
       try {
         d.showModal()
       } catch {
         d.setAttribute('open', '')
       }
-      // showModal() moves focus to the first button (the close X); a field marked data-autofocus takes it back.
-      // On touch screens only fields made for typing right away ("always") do: elsewhere the keyboard would cover the sheet.
-      const f = d.querySelector<HTMLElement>('[data-autofocus]')
-      if (f && (f.dataset.autofocus === 'always' || window.matchMedia('(pointer: fine)').matches)) f.focus()
-    } else if (!open && d.open) {
-      d.close()
-      restoreFocus(returnTo.current)
     }
-  }, [open])
-  useEffect(() => {
-    const d = ref.current
-    const back = returnTo
+    // showModal() moves focus to the first button; a field marked data-autofocus takes it back.
+    // On touch screens only fields made for typing right away ("always") do: elsewhere the keyboard would cover the sheet.
+    const f = d.querySelector<HTMLElement>('[data-autofocus]')
+    if (f && (f.dataset.autofocus === 'always' || window.matchMedia('(pointer: fine)').matches)) f.focus()
+    openLayer({ id, title: acts.current.title, el: d, leave: () => acts.current.leave() })
     return () => {
-      if (d?.open) d.close()
-      restoreFocus(back.current)
+      closeLayer(id)
+      if (d.open) d.close()
+      restoreFocus(opener)
     }
-  }, [])
+  }, [open, id])
+  useEffect(() => titleLayer(id, title), [id, title])
+
   return (
     <dialog
       ref={ref}
-      className={`sheet ${wide ? 'sheet-wide' : ''}`}
+      className={`sheet ${wide ? 'sheet-wide' : ''} ${from ? 'sheet-over' : ''}`}
       aria-labelledby={`${id}-t`}
+      onInput={() => {
+        typed.current = true
+        if (asking) setAsking(false)
+      }}
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return
         e.preventDefault()
-        onClose()
+        leave()
+      }}
+      // The browser may close it on its own (a second Esc or Back in a row): then it is closed for the app too.
+      onClose={(e) => {
+        if (e.target === e.currentTarget && !e.currentTarget.open) onClose()
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) leave()
       }}
     >
       {open && (
         <>
-          <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-line sm:hidden" aria-hidden="true" />
+          <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-line sm:hidden" aria-hidden="true" />
           <header className="flex items-start gap-3 px-5 pt-3 pb-4 sm:px-6 sm:pt-6">
-            <div className="flex-1">
+            {from ? (
+              <button type="button" className="icon-btn -mt-2 -mr-1 -ml-3 shrink-0" onClick={onClose} aria-label={`Volver a ${from}`}>
+                <ArrowLeft size={22} aria-hidden="true" />
+              </button>
+            ) : null}
+            <div className="min-w-0 flex-1">
               <h2 id={`${id}-t`} className="text-[22px] leading-tight">
                 {title}
               </h2>
               {subtitle ? <p className="mt-1 text-sm text-mute">{subtitle}</p> : null}
             </div>
             {headerExtra}
-            <button type="button" className="icon-btn -mr-2 -mt-1" onClick={onClose} aria-label="Cerrar">
+            <button type="button" className="icon-btn -mt-2 -mr-2 shrink-0" onClick={onClose} aria-label="Cerrar">
               <X size={20} aria-hidden="true" />
             </button>
           </header>
           <div className="sheet-body flex-1">{children}</div>
-          {footer ? <footer className="border-t border-divider px-5 py-3 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))]">{footer}</footer> : null}
+          {asking ? (
+            <div className="anim-rise flex flex-wrap items-center gap-2 border-t border-divider px-5 py-3 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))]" role="alert">
+              <p className="mr-auto text-[15px] font-medium">¿Cerrar sin guardar lo que escribiste?</p>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+                Descartar
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setAsking(false)}>
+                Seguir aquí
+              </button>
+            </div>
+          ) : footer ? (
+            <footer className="border-t border-divider px-5 py-3 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))]">{footer}</footer>
+          ) : null}
         </>
       )}
     </dialog>

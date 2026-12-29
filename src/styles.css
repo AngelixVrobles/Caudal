@@ -242,36 +242,46 @@
     background: var(--c-pill);
     color: var(--c-on-pill);
   }
-  .btn-primary:hover:not(:disabled) {
-    opacity: 0.88;
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled) {
+      opacity: 0.88;
+    }
   }
   .btn-soft {
     background: var(--c-raised);
     color: var(--c-ink);
   }
-  .btn-soft:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--c-raised) 82%, var(--c-ink));
+  @media (hover: hover) {
+    .btn-soft:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--c-raised) 82%, var(--c-ink));
+    }
   }
   .btn-brand {
     background: #3d5cf5;
     color: #ffffff;
   }
-  .btn-brand:hover:not(:disabled) {
-    background: #2e47d6;
+  @media (hover: hover) {
+    .btn-brand:hover:not(:disabled) {
+      background: #2e47d6;
+    }
   }
   .btn-ghost {
     background: transparent;
     color: var(--c-ink);
   }
-  .btn-ghost:hover:not(:disabled) {
-    background: var(--c-raised);
+  @media (hover: hover) {
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--c-raised);
+    }
   }
   .btn-danger {
     background: color-mix(in oklab, var(--c-neg) 16%, transparent);
     color: var(--c-neg);
   }
-  .btn-danger:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--c-neg) 24%, transparent);
+  @media (hover: hover) {
+    .btn-danger:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--c-neg) 24%, transparent);
+    }
   }
   .btn-sm {
     min-height: 36px;
@@ -289,8 +299,10 @@
       background-color 160ms ease,
       transform 120ms ease;
   }
-  .icon-btn:hover {
-    background: var(--c-raised);
+  @media (hover: hover) {
+    .icon-btn:hover {
+      background: var(--c-raised);
+    }
   }
   .icon-btn:active {
     transform: scale(0.94);
@@ -315,8 +327,10 @@
     background: var(--c-pill);
     color: var(--c-on-pill);
   }
-  .chip:hover:not([aria-pressed="true"]):not([aria-selected="true"]):not(.is-on) {
-    background: color-mix(in oklab, var(--c-raised) 82%, var(--c-ink));
+  @media (hover: hover) {
+    .chip:hover:not([aria-pressed="true"]):not([aria-selected="true"]):not(.is-on) {
+      background: color-mix(in oklab, var(--c-raised) 82%, var(--c-ink));
+    }
   }
   .input {
     width: 100%;
@@ -332,8 +346,13 @@
       background-color 160ms ease;
   }
   :root[data-mode="light"] .input {
-    background: #ffffff;
+    background-color: #ffffff;
     border-color: var(--c-line);
+  }
+  /* On a raised panel the field would be the panel's own colour. */
+  .bg-raised .input,
+  .bg-raised .chip:not([aria-pressed="true"], [aria-selected="true"], .is-on) {
+    background-color: var(--c-surface);
   }
   .input::placeholder {
     color: var(--c-faint);
@@ -422,16 +441,20 @@
     border-radius: var(--radius-md);
     transition: background-color 140ms ease;
   }
-  .row-btn:hover {
-    background: var(--c-raised);
+  @media (hover: hover) {
+    .row-btn:hover {
+      background: var(--c-raised);
+    }
   }
   .link {
     color: var(--c-link);
     font-weight: 600;
   }
-  .link:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  @media (hover: hover) {
+    .link:hover {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
   }
   .scroll-x {
     overflow-x: auto;
@@ -543,6 +566,28 @@ dialog.sheet::backdrop {
   background: var(--c-scrim);
   animation: fade-in 200ms ease;
 }
+/* A window opened from another one: the veil stays as it is and only the contents change, coming from the right.
+   The one it came from waits hidden, with everything typed in it, and comes back from the left. */
+dialog.sheet.sheet-over::backdrop {
+  animation: none;
+}
+dialog.sheet.sheet-over[open] {
+  animation: sheet-over 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+dialog.sheet[data-layer='under'][open] {
+  visibility: hidden;
+  animation: none;
+}
+dialog.sheet[data-layer='under']::backdrop,
+dialog.sheet[data-layer='back']::backdrop {
+  animation: none;
+}
+dialog.sheet[data-layer='under']::backdrop {
+  background: transparent;
+}
+dialog.sheet[data-layer='back'][open] {
+  animation: sheet-back 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
 @media (min-width: 640px) {
   dialog.sheet {
     margin: auto;
@@ -553,7 +598,7 @@ dialog.sheet::backdrop {
   dialog.sheet.sheet-wide {
     width: min(760px, calc(100% - 48px));
   }
-  dialog.sheet[open] {
+  dialog.sheet[open]:not(.sheet-over, [data-layer]) {
     animation: pop-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 }
@@ -578,6 +623,18 @@ dialog.sheet::backdrop {
 @keyframes pop-in {
   from {
     transform: translateY(8px) scale(0.98);
+    opacity: 0;
+  }
+}
+@keyframes sheet-over {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+}
+@keyframes sheet-back {
+  from {
+    transform: translateX(-20px);
     opacity: 0;
   }
 }

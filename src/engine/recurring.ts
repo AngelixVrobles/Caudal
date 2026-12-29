@@ -45,6 +45,8 @@ export function occurrences(r: Recurring, from: ISODate, to: ISODate, max = 60):
 }
 
 export const monthlyEquivalent = (r: Recurring) => Math.round(r.amount * FREQ_PER_MONTH[r.freq])
+/** What a change of `cents` in each payment adds up to in a year. */
+export const perYear = (r: Recurring, cents: number) => Math.round(cents * FREQ_PER_MONTH[r.freq] * 12)
 
 export function dueToConfirm(data: AppData, today: ISODate): Recurring[] {
   return data.recurring.filter((r) => r.active && r.nextDate <= today)

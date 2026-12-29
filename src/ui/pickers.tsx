@@ -68,6 +68,7 @@ export function AccountSelect({
   exclude,
   allowNone,
   noneLabel = 'Ninguna',
+  ariaInvalid,
 }: {
   id?: string
   value: string | undefined
@@ -76,10 +77,11 @@ export function AccountSelect({
   exclude?: string
   allowNone?: boolean
   noneLabel?: string
+  ariaInvalid?: boolean
 }) {
   const list = accounts.filter((a) => (!a.archived || a.id === value) && a.id !== exclude)
   return (
-    <select id={id} className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+    <select id={id} className="input" value={value ?? ''} aria-invalid={ariaInvalid || undefined} onChange={(e) => onChange(e.target.value || undefined)}>
       {allowNone || !value ? <option value="">{noneLabel}</option> : null}
       {list.map((a) => (
         <option key={a.id} value={a.id}>
